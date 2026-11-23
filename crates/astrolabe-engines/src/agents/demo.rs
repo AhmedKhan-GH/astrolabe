@@ -103,7 +103,7 @@ pub fn demo_data_at(now: f64) -> Shared {
         60.0,
     );
 
-    insert(Limit::new(Provider::Grok, Status::Setup, "Sign in with grok · usage tracking not connected"), 90.0);
+    insert(Limit::new(Provider::Grok, Status::SignInNeeded, "Sign in needed"), 90.0);
     insert(Limit::new(Provider::Meta, Status::NotInstalled, "Install Meta Muse Code"), 90.0);
     insert(Limit::new(Provider::Qwen, Status::Unavailable, "Usage tracking not connected"), 90.0);
 
@@ -272,7 +272,14 @@ pub fn demo_data_at(now: f64) -> Shared {
         cli_agent("gemini", "Gemini CLI", Some(Provider::Gemini), "/demo/bin/gemini", "0.7.2", SignIn::SignedIn("Google".into())),
         cli_agent("grok", "Grok Build", Some(Provider::Grok), "/demo/bin/grok", "1.1.0", SignIn::SignedOut),
         missing_agent("muse", "Meta Muse Code", Kind::Cli, Some(Provider::Meta)),
-        cli_agent("qwen", "Qwen Code", Some(Provider::Qwen), "/demo/bin/qwen", "0.27.3", SignIn::SignedIn("Saved login".into())),
+        cli_agent(
+            "qwen",
+            "Qwen Code",
+            Some(Provider::Qwen),
+            "/demo/bin/qwen",
+            "0.27.3",
+            SignIn::Unknown("No saved Qwen OAuth login; a local model or API provider may be configured".into()),
+        ),
         cli_agent("vibe", "Mistral Vibe", Some(Provider::Mistral), "/demo/bin/vibe", "1.4.0", SignIn::SignedIn("API key configured".into())),
         cli_agent("mcode", "MiniMax Code CLI", Some(Provider::MiniMax), "/demo/bin/mcode", "0.8.1", SignIn::Unknown("Check your account with /status in MiniMax Code".into())),
         missing_agent("MiniMax Code", "MiniMax Code", Kind::App, Some(Provider::MiniMax)),
@@ -382,10 +389,22 @@ mod tests {
         let summary = summarize_limits(&a.limits, DEMO_NOW_SECS);
         assert_eq!(summary.total, 13);
         assert_eq!(summary.ok, 9);
-        assert_eq!(summary.setup, 1);
+        assert_eq!(summary.sign_in_needed, 1);
+        assert_eq!(summary.setup, 0);
         assert_eq!(summary.not_installed, 2);
         assert_eq!(summary.unavailable, 1);
         assert_eq!(summary.highest_used_pct, Some(92.0));
         assert_eq!(usage_level(summary.highest_used_pct.unwrap()), UsageLevel::Critical);
+
+        let rows = a.account_rows();
+        assert_eq!(rows.len(), 13);
+        for state in [
+            crate::agents::AccountState::SignedIn,
+            crate::agents::AccountState::SignInNeeded,
+            crate::agents::AccountState::NotInstalled,
+            crate::agents::AccountState::Unknown,
+        ] {
+            assert!(rows.iter().any(|r| r.state == state), "demo account_rows missing {state:?}");
+        }
     }
 }

@@ -2,6 +2,7 @@
 //! tool discovery, live provider limit and balance readers, and local Ollama
 //! model memory tracking.
 
+pub mod accounts;
 pub mod demo;
 pub mod engine;
 pub mod keychain;
@@ -12,6 +13,7 @@ pub mod pty;
 pub mod tools;
 pub mod zcode;
 
+pub use accounts::{AccountRow, AccountState, LoginSpec, login_spec};
 pub use demo::{DEMO_NOW_SECS, demo_data, demo_data_at};
 pub use engine::{AGENTS_EVERY, Cmd, Config, Engine, MIN_GAP, Shared};
 pub use model::{

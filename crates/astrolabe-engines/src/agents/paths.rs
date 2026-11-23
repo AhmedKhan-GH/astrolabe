@@ -19,6 +19,12 @@ pub fn probe_dir() -> PathBuf {
     support_dir().join("probe")
 }
 
+/// `~/Library/Application Support/Astrolabe/agents/signin`: runtime login
+/// wrapper scripts and session markers inside [`support_dir`].
+pub fn signin_dir() -> PathBuf {
+    support_dir().join("signin")
+}
+
 /// `~/Library/Caches/astrolabe/agents`: on-disk cache directory for agent
 /// assets and icons.
 pub fn cache_dir() -> PathBuf {
@@ -91,6 +97,7 @@ mod tests {
         let h = home();
         assert_eq!(support_dir(), h.join("Library/Application Support/Astrolabe/agents"));
         assert_eq!(probe_dir(), h.join("Library/Application Support/Astrolabe/agents/probe"));
+        assert_eq!(signin_dir(), h.join("Library/Application Support/Astrolabe/agents/signin"));
         assert_eq!(cache_dir(), h.join("Library/Caches/astrolabe/agents"));
     }
 
