@@ -33,7 +33,7 @@ features:
     status: shipped
     scope: core
     docs: docs/apps/agents.md
-    summary: The Agents workspace displays quota bars, reset timers, an Ollama memory table, installed tools, and a modal for macOS Keychain keys.
+    summary: The Agents workspace displays quota bars, reset timers, an Accounts pane for CLI sign-in, an Ollama memory table, and a Keychain key modal.
     depends_on: [INT-02, OBS-03, OBS-04, OBS-05, OBS-06]
 
   - id: INT-05

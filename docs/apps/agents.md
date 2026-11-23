@@ -4,32 +4,34 @@ kind: reference
 
 # Agents
 
-Agents tracks provider quota windows, credit balances, local Ollama models, and macOS Keychain API keys inside the Astrolabe workstation.
+Agents tracks provider quota windows, credit balances, account sign-in states, local Ollama models, and Keychain API keys inside Astrolabe.
 
 ![Agents Panel](../assets/agents-panel.png)
 
-The Agents panel shows the command bar, sidebar navigation, account limits table, Ollama memory monitor, and status bar.
+The Agents panel displays the command bar, sidebar navigation, `Account Limits`, `Accounts`, `Ollama`, and the status bar.
 
 ## Commands
 
-The Agents panel uses the shared Astrolabe shell with two vertically stacked workspace panes. The top pane shows `Account Limits` with a `<read> OF 13` count, and the lower pane shows `Ollama` with installed and loaded model counts. Sidebar items focus either pane or open the stored key modal.
+The Agents panel uses the shared shell with three tiled panes. `Account Limits` (`⌘1`) sits on the top left and shows a `<read> OF 13` count. `Accounts` (`⌘2`) sits on the top right and shows a `<signed_in> SIGNED IN` count. `Ollama` (`⌘3`) spans the bottom and shows installed and loaded model counts. Sidebar items under `Sections` focus any pane, and `Stored Keys` under `Credentials` opens the `Settings` modal.
 
 | Area | Control | Action |
 |---|---|---|
-| Command Bar | `Check Now` | Wake all live sources whose last check occurred at least 30 seconds ago. |
-| Sidebar Rail | `Account Limits`, `Ollama Models` | Focus the target pane and display active OK or installed counts. |
-| Sidebar Rail | `Stored Keys` | Open the API Key Settings modal and display the stored key count. |
-| Pane Header | `Account Limits` (`⌘1`), `Ollama` (`⌘2`) | Focus either tiled pane and inspect live counts. |
+| Command Bar | `Check Now` | Wake active live sources whose last check occurred at least 30 seconds ago. |
+| Sidebar Rail | `Account Limits`, `Accounts`, `Ollama Models` | Focus the target pane and show OK, signed-in, or installed counts. |
+| Sidebar Rail | `Stored Keys` | Open the `Settings` modal and show the stored key count. |
+| Pane Header | `Account Limits` (`⌘1`), `Accounts` (`⌘2`), `Ollama` (`⌘3`) | Focus any tiled pane and inspect live counts. |
 | Status Bar | `CHECKING LIMITS` or `LIMITS CHECKED` | Show active poll state or elapsed time after the newest check. |
-| Status Bar | `MEMORY <free>% FREE` | Show macOS free memory percentage in normal, amber (15% to 29%), or red (below 15%) tone. |
+| Status Bar | `MEMORY <free>% FREE` | Show free memory percentage on macOS in normal, amber (15% to 29%), or red (below 15%) tone. |
 | Status Bar | `PROBE FOLDER NOT EMPTY` | Warn when CLI probes leave unexpected files in the probe folder. |
-| Status Bar | `Settings` | Open the API Key Settings modal for optional provider keys. |
+| Status Bar | `Settings` | Open the `Settings` modal for optional provider keys. |
 
 ## Provider Limits
 
 The `Account Limits` pane lists all 13 non-Ollama providers in fixed `Provider::ALL` order. Each row shows a bundled logo or installed app icon, provider name, plan tier, usage windows or balances, and reset times. Absent credentials, uninstalled tools, or failed checks never display a zero-percent bar. Instead, the row shows status text beside the provider name, and pointer hover displays the full source note.
 
-Each live provider runs on its own background thread with a fixed poll interval. Pseudo-terminal probes run inside an isolated empty probe folder and spend zero model tokens. Hosted API readers transmit credentials only to fixed official endpoints with HTTP redirects disabled.
+Each live provider runs on a dedicated background thread with a fixed poll interval. Pseudo-terminal probes run inside an empty probe folder and spend zero model tokens. Hosted API readers send credentials only to fixed official endpoints without HTTP redirects.
+
+When a pseudo-terminal probe detects a signed-out screen or login prompt, it sends zero keys and ends its process group immediately. The probe then reports `Sign In Needed`, which appears as `Sign in needed` in `Account Limits`. Pseudo-terminal probes send `Enter` only for the Antigravity trust prompt on the empty probe folder. Timeouts and unrecognized startup screens also end the process group immediately without key input. While a provider shows `Sign In Needed`, Astrolabe stops its background probe until the user clicks `Sign In`. When the Terminal session closes, Astrolabe runs a fresh check and resumes periodic probes if the account is signed in.
 
 | Provider | Source | Interval | Reported Data |
 |---|---|---|---|
@@ -63,6 +65,28 @@ The `Resets` column shows relative countdowns beside local wall-clock times, suc
 | Tool Window Bar | Window name contains ` tools` (excluded from peak usage) | `Neutral` (secondary gray). |
 | Currency Balance | Positive credit amount with no bar | `Parchment` text, `WARN` at `0.00`. |
 | Reset Countdown | Future timestamp (`now`, `in M min`, `in H h M min`, `in D d H h`) | Secondary countdown with faint local clock. |
+
+## Accounts
+
+The `Accounts` pane lists all 13 non-Ollama providers in `Provider::ALL` order across four columns: `Provider`, `State`, `Checked`, and `Action`. Each row displays the provider icon, name, square status chip, last check time, and `Sign In` button. Status chips use mineral kit tones: `Signed In` (`OK`), `Sign In Needed` (`WARN`), `Not Installed` (`Neutral`), and `Unknown` (`INFO`). `Checked` shows the relative time of the last check, or `—` when no check timestamp exists. The `Sign In` button is active when the provider CLI is present, and pointer hover displays its login command. When the CLI is absent, the button stays disabled with `CLI not installed`, while `DeepSeek` displays `API key in Settings`.
+
+When the user clicks `Sign In`, Astrolabe opens `Terminal.app` with the CLI login command for that provider. Astrolabe writes a private launch script under its application support folder and never writes to `/tmp`. Astrolabe never reads, stores, or passes credentials for CLI sign-in. While a provider shows `Sign In Needed`, Astrolabe stops its background probe until the user clicks `Sign In`. When the Terminal login command exits or the window closes, Astrolabe removes the launch files and checks the provider again. When that check finds the account signed in, Astrolabe resumes periodic quota checks.
+
+| Provider | CLI | Login Command |
+|---|---|---|
+| `Claude` | `claude` | `claude auth login` |
+| `Codex` | `codex` | `codex login` |
+| `Kimi` | `kimi` | `kimi login` |
+| `GLM / ZCode` | `zcode` | `zcode login zai` |
+| `Gemini` | `agy` (fallback `gemini`) | `agy acp --login` (`gemini` when only Gemini CLI is installed) |
+| `Grok` | `grok` | `grok login` |
+| `Meta / Muse` | `muse` | `muse login` |
+| `Qwen` | `qwen` | `qwen` (then `/auth` in the CLI) |
+| `Mistral` | `vibe` | `vibe --setup` |
+| `MiniMax` | `mcode` | `mcode login` |
+| `DeepSeek` | None | API key in `Settings` (no CLI login command) |
+| `Xiaomi / MiMo` | `mimo` | `mimo auth login` |
+| `Tencent / CodeBuddy` | `codebuddy` | `codebuddy` (then `/login` in the CLI) |
 
 ## Fields
 
@@ -105,6 +129,6 @@ Start Astrolabe with `--demo --panel agents` to open the Agents panel directly w
 astrolabe --demo --panel agents
 ```
 
-Demo mode loads all 13 providers at a fixed timestamp through `Engine::fixed`. Nine providers show windows or balances across green, amber, red, and neutral bars plus DeepSeek `USD` and `CNY` credit rows. The other four rows cover `Setup`, `NotInstalled`, and `Unavailable` states.
+Demo mode loads all 13 providers at a fixed timestamp through `Engine::fixed`. Nine providers show `Ok` limits and `Signed In` accounts across green, amber, red, and neutral bars plus DeepSeek `USD` and `CNY` credit rows. The four non-`Ok` rows cover `SignInNeeded` (`Grok`), `NotInstalled` (`Meta / Muse`, `Tencent / CodeBuddy`), and `Unknown` (`Qwen`, with `Unavailable` limit status). Thus all four account states (`Signed In`, `Sign In Needed`, `Not Installed`, and `Unknown`) appear in `Accounts` with a `9 SIGNED IN` count.
 
-The Ollama pane holds four synthetic models with two loaded, a red `131,072` context highlight, and a 10-minute sparkline with one gap. Demo mode performs zero CLI probes, network calls, or Keychain reads, and Settings actions update only in-memory state.
+The Ollama pane holds four synthetic models with two loaded, a red `131,072` context highlight, and a 10-minute sparkline with one gap. Demo mode runs zero CLI probes, network calls, or Keychain reads. `Sign In` clicks stay in memory without a `Terminal.app` launch, and `Settings` actions update only in-memory state.
