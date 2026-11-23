@@ -35,6 +35,23 @@ static PLAN: LazyLock<Regex> =
 /// The probe's own session in the panel: proof that it spent nothing.
 static OWN: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"Usage:\s*(\d+) input, (\d+) output").expect("own-usage pattern"));
+static SIGNED_OUT: LazyLock<regex::bytes::Regex> = LazyLock::new(|| {
+    regex::bytes::Regex::new(concat!(
+        r"(?i)",
+        r"select\s+login\s+method",
+        r"|claude\s+account\s+with\s+subscription",
+        r"|anthropic\s+console\s+account",
+        r"|how\s+do\s+you\s+want\s+to\s+sign\s+in",
+        r"|choose\s+the\s+text\s+style\s+that\s+looks\s+best\s+with\s+your\s+terminal",
+        r"|not\s+logged\s+in",
+        r"|please\s+run\s+/login",
+        r"|run\s+claude\s+auth\s+login",
+        r"|oauth\s+token\s+revoked",
+        r"|login\s+expired",
+        r"|authentication\s+required",
+    ))
+    .expect("signed-out pattern")
+});
 
 /// Read the panel and turn it into a limit.
 pub fn check(program: Option<&Path>, home: &Path, probe: &Path) -> Limit {
@@ -44,23 +61,30 @@ pub fn check(program: Option<&Path>, home: &Path, probe: &Path) -> Limit {
     let ready = regex::bytes::Regex::new("❯").expect("ready pattern");
     let done = regex::bytes::Regex::new(r"Current (?:session|week)[^%]{0,400}%\s*used").expect("done pattern");
     let script = pty::Script {
+        signed_out: &SIGNED_OUT,
         ready: &ready,
         done: &done,
         dismiss: false,
         settle: Duration::from_millis(2500),
         timeout: Duration::from_secs(60),
-        answer: None,
+        trust: None,
     };
     let env = pty::env(home, &ENV);
     match pty::read_usage(program, &ARGS, &env, probe, &script) {
         Ok(text) => parse(&text, now()),
-        Err(e) => Limit::new(Provider::Claude, Status::Unavailable, format!("Couldn't read /usage: {e}")),
+        Err(pty::UsageError::SignedOut) => Limit::new(Provider::Claude, Status::SignInNeeded, "Sign in needed"),
+        Err(pty::UsageError::Io(e)) => {
+            Limit::new(Provider::Claude, Status::Unavailable, format!("Couldn't read /usage: {e}"))
+        }
     }
 }
 
 /// The windows in the panel's text. The panel redraws, so the last drawing of
 /// each window wins.
 pub fn parse(text: &str, now: f64) -> Limit {
+    if SIGNED_OUT.is_match(text.as_bytes()) {
+        return Limit::new(Provider::Claude, Status::SignInNeeded, "Sign in needed");
+    }
     let mut windows: Vec<Window> = Vec::new();
     for c in WINDOW.captures_iter(text) {
         let name = match c.get(2) {
@@ -155,5 +179,94 @@ mod tests {
     fn missing_cli_is_not_installed() {
         let l = check(None, Path::new("/h"), Path::new("/h/p"));
         assert_eq!(l.status, Status::NotInstalled);
+    }
+
+    fn sh_quote(path: &Path) -> String {
+        format!("'{}'", path.to_str().unwrap().replace('\'', "'\\''"))
+    }
+
+    fn write_fake_cli(dir: &Path, name: &str, body: &str) -> std::path::PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let path = dir.join(name);
+        std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        path
+    }
+
+    #[test]
+    fn signed_out_login_menu_with_cursor_writes_zero_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        let probe = dir.path().join("probe");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(&probe).unwrap();
+        let capture = dir.path().join("capture");
+        std::fs::write(&capture, b"").unwrap();
+        let cli = write_fake_cli(
+            dir.path(),
+            "fake-claude-menu",
+            &format!(
+                "stty -icanon -echo -icrnl -isig min 1 time 0 2>/dev/null || true\n\
+                 printf 'Welcome to Claude Code\\nWorkspace: /demo/probe\\nSelect login method:\\n❯ 1. Claude account with subscription · Individual, Team, or Enterprise\\n  2. Anthropic Console account · API usage billing\\n'\n\
+                 dd bs=1 >> {} 2>/dev/null\n\
+                 sleep 30",
+                sh_quote(&capture),
+            ),
+        );
+        let start = std::time::Instant::now();
+        let limit = check(Some(&cli), &home, &probe);
+        assert_eq!(limit.status, Status::SignInNeeded);
+        assert_eq!(limit.detail, "Sign in needed");
+        assert!(start.elapsed() < Duration::from_secs(10));
+        assert!(std::fs::read(&capture).unwrap().is_empty(), "expected 0 bytes written to PTY");
+    }
+
+    #[test]
+    fn not_logged_in_prompt_writes_zero_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        let probe = dir.path().join("probe");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(&probe).unwrap();
+        let capture = dir.path().join("capture");
+        std::fs::write(&capture, b"").unwrap();
+        let cli = write_fake_cli(
+            dir.path(),
+            "fake-claude-logged-out",
+            &format!(
+                "stty -icanon -echo -icrnl -isig min 1 time 0 2>/dev/null || true\n\
+                 printf 'Workspace: /demo/probe\\nNot logged in · Please run /login\\n'\n\
+                 dd bs=1 >> {} 2>/dev/null\n\
+                 sleep 30",
+                sh_quote(&capture),
+            ),
+        );
+        let start = std::time::Instant::now();
+        let limit = check(Some(&cli), &home, &probe);
+        assert_eq!(limit.status, Status::SignInNeeded);
+        assert_eq!(limit.detail, "Sign in needed");
+        assert!(start.elapsed() < Duration::from_secs(10));
+        assert!(std::fs::read(&capture).unwrap().is_empty(), "expected 0 bytes written to PTY");
+    }
+
+    #[test]
+    fn parser_detects_signed_out_screens() {
+        for sample in [
+            "Select login method:",
+            "❯ 1. Claude account with subscription",
+            "2. Anthropic Console account",
+            "How do you want to sign in?",
+            "Choose the text style that looks best with your terminal",
+            "Not logged in · Please run /login",
+            "Please run /login to continue",
+            "Run claude auth login",
+            "OAuth token revoked",
+            "Login expired",
+            "Authentication required",
+        ] {
+            let l = parse(sample, 0.0);
+            assert_eq!(l.status, Status::SignInNeeded, "claude sample: {sample}");
+            assert_eq!(l.detail, "Sign in needed");
+        }
     }
 }

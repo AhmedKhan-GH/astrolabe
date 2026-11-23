@@ -185,6 +185,22 @@ impl Pty {
         }
     }
 
+    /// Type `text` a key at a time, stopping immediately before typing further
+    /// keys if `stop` matches the screen text. Returns whether `stop` matched.
+    fn type_keys_until(&mut self, text: &str, stop: &Regex) -> bool {
+        for ch in text.chars() {
+            if stop.is_match(self.text().as_bytes()) {
+                return true;
+            }
+            let mut b = [0u8; 4];
+            self.write(ch.encode_utf8(&mut b).as_bytes());
+            if self.pump(Duration::from_millis(80), Some(stop)) {
+                return true;
+            }
+        }
+        stop.is_match(self.text().as_bytes())
+    }
+
     /// Everything shown so far, as plain text.
     pub fn text(&self) -> String {
         plain(&self.raw)
@@ -193,6 +209,15 @@ impl Pty {
     /// Forget what was shown so far, so the next match reads only new output.
     pub fn clear(&mut self) {
         self.raw.clear();
+    }
+
+    /// End the process and its session at once without writing any bytes to
+    /// the terminal.
+    pub fn abort(mut self) {
+        self.end_session();
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        self.end_session();
     }
 
     /// Press `keys` to leave the program, give it a few seconds to exit by
@@ -227,6 +252,7 @@ impl Pty {
             }
             std::thread::sleep(Duration::from_millis(50));
         }
+        self.end_session();
         let _ = self.child.kill();
         let _ = self.child.wait();
         self.end_session();
@@ -245,6 +271,7 @@ impl Pty {
 impl Drop for Pty {
     fn drop(&mut self) {
         if let Ok(None) = self.child.try_wait() {
+            self.end_session();
             let _ = self.child.kill();
             let _ = self.child.wait();
             self.end_session();
@@ -252,8 +279,46 @@ impl Drop for Pty {
     }
 }
 
+/// Why reading a CLI's `/usage` panel stopped without returning panel text.
+#[derive(Debug)]
+pub enum UsageError {
+    /// The CLI showed a signed-out or sign-in screen, so the probe aborted
+    /// immediately without writing any bytes to the terminal.
+    SignedOut,
+    /// An I/O or timeout failure while running the CLI.
+    Io(io::Error),
+}
+
+impl std::fmt::Display for UsageError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            UsageError::SignedOut => f.write_str("Sign in needed"),
+            UsageError::Io(e) => e.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for UsageError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            UsageError::SignedOut => None,
+            UsageError::Io(e) => Some(e),
+        }
+    }
+}
+
+impl From<io::Error> for UsageError {
+    fn from(err: io::Error) -> Self {
+        UsageError::Io(err)
+    }
+}
+
 /// How to read a `/usage` panel.
 pub struct Script<'a> {
+    /// Text that shows the CLI is signed out or prompting for sign-in. Checked
+    /// before every key press; when matched, the probe aborts immediately
+    /// without writing any bytes to the terminal.
+    pub signed_out: &'a Regex,
     /// Text that shows the prompt is ready for typing.
     pub ready: &'a Regex,
     /// Text that shows the panel has drawn its figures.
@@ -264,60 +329,133 @@ pub struct Script<'a> {
     pub settle: Duration,
     /// The longest the whole run may take.
     pub timeout: Duration,
-    /// A question the CLI may ask before its prompt, and the keys that answer
-    /// it, such as agy's trust question for the empty probe folder.
-    pub answer: Option<(&'a Regex, &'a [u8])>,
+    /// An exact trust question the CLI may ask before its prompt, such as
+    /// agy's trust question for the empty probe folder. Answered with Enter
+    /// only when `signed_out` has not matched and `ready` has not appeared.
+    pub trust: Option<&'a Regex>,
+}
+
+fn any_of(parts: &[&Regex]) -> io::Result<Regex> {
+    let pattern = parts.iter().map(|r| format!("(?:{})", r.as_str())).collect::<Vec<_>>().join("|");
+    Regex::new(&pattern).map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e.to_string()))
 }
 
 /// Start an interactive CLI, type `/usage` once it is ready, and return the
-/// plain screen text once the panel is drawn. The program is then closed with
-/// Escape and two Control-C presses.
+/// plain screen text once the panel is drawn. If a signed-out screen appears
+/// or any step times out, the process group is aborted immediately without
+/// writing keys to the terminal.
 pub fn read_usage(
     program: &Path,
     args: &[&str],
     env: &[(String, String)],
     cwd: &Path,
     s: &Script,
-) -> io::Result<String> {
+) -> Result<String, UsageError> {
     let start = Instant::now();
     let left = |start: Instant| s.timeout.saturating_sub(start.elapsed());
-    let mut pty = spawn(program, args, env, cwd)?;
-    let first = match s.answer {
-        Some((question, _)) => Regex::new(&format!("(?:{})|(?:{})", s.ready.as_str(), question.as_str()))
-            .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e.to_string()))?,
-        None => s.ready.clone(),
+    let first = match s.trust {
+        Some(trust) => any_of(&[s.signed_out, s.ready, trust])?,
+        None => any_of(&[s.signed_out, s.ready])?,
     };
-    let mut ready = pty.pump(left(start).min(Duration::from_secs(30)), Some(&first));
-    if let Some((question, keys)) = s.answer
-        && question.is_match(pty.text().as_bytes())
-    {
-        pty.write(keys);
-        pty.clear();
-        ready = pty.pump(left(start).min(Duration::from_secs(30)), Some(s.ready));
+    let signed_out_or_ready = any_of(&[s.signed_out, s.ready])?;
+    let signed_out_or_done = any_of(&[s.signed_out, s.done])?;
+
+    let mut pty = spawn(program, args, env, cwd)?;
+    pty.pump(left(start).min(Duration::from_secs(30)), Some(&first));
+
+    // Signed-out screens always win, even if `ready` also matched on the same
+    // screen (such as a cursor glyph or footer bar).
+    if s.signed_out.is_match(pty.text().as_bytes()) {
+        pty.abort();
+        return Err(UsageError::SignedOut);
     }
-    pty.pump(Duration::from_millis(if ready { 1500 } else { 500 }), None);
-    if s.dismiss {
-        for _ in 0..2 {
-            pty.write(b"\x1b");
-            pty.pump(Duration::from_millis(800), None);
+
+    // Pre-prompt Enter may only be sent for the exact trust prompt.
+    if let Some(trust) = s.trust
+        && !s.ready.is_match(pty.text().as_bytes())
+        && trust.is_match(pty.text().as_bytes())
+    {
+        pty.write(b"\r");
+        pty.clear();
+        pty.pump(left(start).min(Duration::from_secs(30)), Some(&signed_out_or_ready));
+        if s.signed_out.is_match(pty.text().as_bytes()) {
+            pty.abort();
+            return Err(UsageError::SignedOut);
         }
     }
-    pty.type_keys("/usage");
-    pty.write(b"\r");
-    let done = pty.pump(left(start), Some(s.done));
-    if done {
-        pty.pump(s.settle.min(left(start)), None);
+
+    if !s.ready.is_match(pty.text().as_bytes()) {
+        // Drain briefly in case signed-out text arrived in a trailing chunk.
+        pty.pump(Duration::from_millis(200).min(left(start)), Some(s.signed_out));
+        if s.signed_out.is_match(pty.text().as_bytes()) {
+            pty.abort();
+            return Err(UsageError::SignedOut);
+        }
+        pty.abort();
+        return Err(UsageError::Io(io::Error::new(io::ErrorKind::TimedOut, "the prompt did not appear")));
     }
+
+    // Pre-type settle: wait for any late-arriving signed-out banner before
+    // typing a single byte.
+    if pty.pump(Duration::from_millis(1500).min(left(start)), Some(s.signed_out))
+        || s.signed_out.is_match(pty.text().as_bytes())
+    {
+        pty.abort();
+        return Err(UsageError::SignedOut);
+    }
+    if left(start).is_zero() {
+        pty.abort();
+        return Err(UsageError::Io(io::Error::new(io::ErrorKind::TimedOut, "the usage panel did not appear")));
+    }
+
+    if s.dismiss {
+        for _ in 0..2 {
+            if s.signed_out.is_match(pty.text().as_bytes()) {
+                pty.abort();
+                return Err(UsageError::SignedOut);
+            }
+            pty.write(b"\x1b");
+            if pty.pump(Duration::from_millis(800).min(left(start)), Some(s.signed_out))
+                || s.signed_out.is_match(pty.text().as_bytes())
+            {
+                pty.abort();
+                return Err(UsageError::SignedOut);
+            }
+        }
+    }
+
+    if s.signed_out.is_match(pty.text().as_bytes()) || pty.type_keys_until("/usage", s.signed_out) {
+        pty.abort();
+        return Err(UsageError::SignedOut);
+    }
+    if s.signed_out.is_match(pty.text().as_bytes()) {
+        pty.abort();
+        return Err(UsageError::SignedOut);
+    }
+    pty.write(b"\r");
+
+    pty.pump(left(start), Some(&signed_out_or_done));
+    if s.signed_out.is_match(pty.text().as_bytes()) {
+        pty.abort();
+        return Err(UsageError::SignedOut);
+    }
+    if !s.done.is_match(pty.text().as_bytes()) {
+        pty.abort();
+        return Err(UsageError::Io(io::Error::new(io::ErrorKind::TimedOut, "the usage panel did not appear")));
+    }
+    if pty.pump(s.settle.min(left(start)), Some(s.signed_out)) || s.signed_out.is_match(pty.text().as_bytes()) {
+        pty.abort();
+        return Err(UsageError::SignedOut);
+    }
+
     let text = pty.text();
     pty.finish(&[b"\x1b", b"\x03", b"\x03"]);
-    if !done {
-        let what = if ready { "the usage panel did not appear" } else { "the prompt did not appear" };
-        return Err(io::Error::new(io::ErrorKind::TimedOut, what));
-    }
     Ok(text)
 }
 
 /// Run a status command to its end and return its exit code and plain output.
+/// Zero bytes are ever written to the terminal; on timeout the process group
+/// is aborted immediately.
 pub fn run_status(
     program: &Path,
     args: &[&str],
@@ -327,17 +465,32 @@ pub fn run_status(
 ) -> io::Result<(Option<i32>, String)> {
     let mut pty = spawn(program, args, env, cwd)?;
     let end = Instant::now() + timeout;
+    let mut exited = None;
     while Instant::now() < end && !pty.closed {
-        pty.pump(Duration::from_millis(200), None);
-        if let Ok(Some(_)) = pty.child.try_wait() {
+        let wait = end.saturating_duration_since(Instant::now()).min(Duration::from_millis(200));
+        pty.pump(wait, None);
+        if let Ok(Some(status)) = pty.child.try_wait() {
             // Collect what is still buffered.
             pty.pump(Duration::from_millis(200), None);
+            exited = Some(status.code());
             break;
         }
     }
     let text = pty.text();
-    let code = pty.wait_for_exit(Duration::from_millis(500));
-    Ok((code, text))
+    if let Some(code) = exited {
+        pty.end_session();
+        return Ok((code, text));
+    }
+    if let Ok(Some(status)) = pty.child.try_wait() {
+        pty.end_session();
+        return Ok((status.code(), text));
+    }
+    if pty.closed {
+        let code = pty.wait_for_exit(Duration::from_millis(500));
+        return Ok((code, text));
+    }
+    pty.abort();
+    Ok((None, text))
 }
 
 /// The first `name` found in `dirs` that is an executable file.
@@ -366,21 +519,40 @@ mod tests {
         assert!(!keys.iter().any(|k| k.starts_with("CLAUDE")));
     }
 
+    fn sh_quote(path: &Path) -> String {
+        format!("'{}'", path.to_str().unwrap().replace('\'', "'\\''"))
+    }
+
+    fn assert_process_dead(pid: libc::pid_t) {
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            // SAFETY: signal 0 checks whether the process still exists.
+            let rc = unsafe { libc::kill(pid, 0) };
+            if rc == -1 && io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH) {
+                return;
+            }
+            assert!(Instant::now() < deadline, "process {pid} is still alive after abort");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
     /// A shell plays a tiny TUI: it waits for a line, then prints a panel.
     #[test]
     fn reads_a_panel_from_a_tui() {
         let dir = tempfile::tempdir().unwrap();
         let script =
             "printf 'ready> '; read line; printf '\\033[2Jgot %s\\033[1;5HWeekly 12%% used\\n' \"$line\"; sleep 30";
+        let signed_out = Regex::new("sign in required").unwrap();
         let ready = Regex::new("ready>").unwrap();
         let done = Regex::new(r"Weekly \d+% used").unwrap();
         let s = Script {
+            signed_out: &signed_out,
             ready: &ready,
             done: &done,
             dismiss: false,
             settle: Duration::ZERO,
             timeout: Duration::from_secs(15),
-            answer: None,
+            trust: None,
         };
         let env = env(dir.path(), &[]);
         let start = Instant::now();
@@ -408,21 +580,178 @@ mod tests {
     }
 
     #[test]
+    fn run_status_aborts_on_timeout_without_writing_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let capture = dir.path().join("capture");
+        let child_pid_file = dir.path().join("child.pid");
+        let bg_pid_file = dir.path().join("bg.pid");
+        std::fs::write(&capture, b"").unwrap();
+        let script = format!(
+            "stty -icanon -echo -icrnl -isig min 1 time 0 2>/dev/null || true; \
+             printf '%s\\n' \"$$\" > {}; \
+             sleep 60 & \
+             printf '%s\\n' \"$!\" > {}; \
+             printf 'checking status\\n'; \
+             dd bs=1 >> {} 2>/dev/null",
+            sh_quote(&child_pid_file),
+            sh_quote(&bg_pid_file),
+            sh_quote(&capture),
+        );
+        let env = env(dir.path(), &[]);
+        let start = Instant::now();
+        let (code, text) =
+            run_status(Path::new("/bin/sh"), &["-c", &script], &env, dir.path(), Duration::from_millis(500)).unwrap();
+        assert_eq!(code, None);
+        assert!(text.contains("checking status"), "{text:?}");
+        assert!(start.elapsed() < Duration::from_secs(4));
+        assert!(std::fs::read(&capture).unwrap().is_empty());
+        let child_pid: libc::pid_t = std::fs::read_to_string(&child_pid_file).unwrap().trim().parse().unwrap();
+        let bg_pid: libc::pid_t = std::fs::read_to_string(&bg_pid_file).unwrap().trim().parse().unwrap();
+        assert_process_dead(child_pid);
+        assert_process_dead(bg_pid);
+    }
+
+    #[test]
     fn a_missing_panel_times_out() {
         let dir = tempfile::tempdir().unwrap();
+        let signed_out = Regex::new("sign in required").unwrap();
         let ready = Regex::new("never").unwrap();
         let done = Regex::new("never").unwrap();
         let s = Script {
+            signed_out: &signed_out,
             ready: &ready,
             done: &done,
             dismiss: false,
             settle: Duration::ZERO,
             timeout: Duration::from_secs(3),
-            answer: None,
+            trust: None,
         };
         let env = env(dir.path(), &[]);
         let err = read_usage(Path::new("/bin/sh"), &["-c", "sleep 30"], &env, dir.path(), &s).unwrap_err();
-        assert_eq!(err.kind(), io::ErrorKind::TimedOut);
+        match err {
+            UsageError::Io(e) => assert_eq!(e.kind(), io::ErrorKind::TimedOut),
+            other => panic!("expected TimedOut, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn unrecognized_startup_prompt_writes_nothing_and_kills_session() {
+        let dir = tempfile::tempdir().unwrap();
+        let capture = dir.path().join("capture");
+        let child_pid_file = dir.path().join("child.pid");
+        let bg_pid_file = dir.path().join("bg.pid");
+        std::fs::write(&capture, b"").unwrap();
+        let script = format!(
+            "stty -icanon -echo -icrnl -isig min 1 time 0 2>/dev/null || true; \
+             printf '%s\\n' \"$$\" > {}; \
+             sleep 60 & \
+             printf '%s\\n' \"$!\" > {}; \
+             printf 'Workspace: /demo/probe\\nContinue with unknown setup wizard? [Y/n]\\n'; \
+             dd bs=1 >> {} 2>/dev/null",
+            sh_quote(&child_pid_file),
+            sh_quote(&bg_pid_file),
+            sh_quote(&capture),
+        );
+        let signed_out = Regex::new("Sign in to Antigravity").unwrap();
+        let trust = Regex::new(r"Do you trust the contents of this project\?").unwrap();
+        let ready = Regex::new("for shortcuts").unwrap();
+        let done = Regex::new("Five Hour Limit").unwrap();
+        let s = Script {
+            signed_out: &signed_out,
+            ready: &ready,
+            done: &done,
+            dismiss: true,
+            settle: Duration::ZERO,
+            timeout: Duration::from_secs(1),
+            trust: Some(&trust),
+        };
+        let env = env(dir.path(), &[]);
+        let start = Instant::now();
+        let err = read_usage(Path::new("/bin/sh"), &["-c", &script], &env, dir.path(), &s).unwrap_err();
+        match err {
+            UsageError::Io(e) => {
+                assert_eq!(e.kind(), io::ErrorKind::TimedOut);
+                assert_eq!(e.to_string(), "the prompt did not appear");
+            }
+            other => panic!("expected TimedOut, got {other:?}"),
+        }
+        assert!(start.elapsed() < Duration::from_secs(5));
+        assert!(std::fs::read(&capture).unwrap().is_empty(), "zero bytes may be written on unrecognized screen");
+        let child_pid: libc::pid_t = std::fs::read_to_string(&child_pid_file).unwrap().trim().parse().unwrap();
+        let bg_pid: libc::pid_t = std::fs::read_to_string(&bg_pid_file).unwrap().trim().parse().unwrap();
+        assert_process_dead(child_pid);
+        assert_process_dead(bg_pid);
+    }
+
+    #[test]
+    fn timeout_after_ready_aborts_without_exit_keys() {
+        let dir = tempfile::tempdir().unwrap();
+        let capture = dir.path().join("capture");
+        std::fs::write(&capture, b"").unwrap();
+        let script = format!(
+            "stty -icanon -echo -icrnl -isig min 1 time 0 2>/dev/null || true; \
+             printf 'ready> '; \
+             dd bs=1 >> {} 2>/dev/null",
+            sh_quote(&capture),
+        );
+        let signed_out = Regex::new("sign in required").unwrap();
+        let ready = Regex::new("ready>").unwrap();
+        let done = Regex::new(r"Weekly \d+% used").unwrap();
+        let s = Script {
+            signed_out: &signed_out,
+            ready: &ready,
+            done: &done,
+            dismiss: false,
+            settle: Duration::ZERO,
+            timeout: Duration::from_secs(3),
+            trust: None,
+        };
+        let env = env(dir.path(), &[]);
+        let start = Instant::now();
+        let err = read_usage(Path::new("/bin/sh"), &["-c", &script], &env, dir.path(), &s).unwrap_err();
+        match err {
+            UsageError::Io(e) => {
+                assert_eq!(e.kind(), io::ErrorKind::TimedOut);
+                assert_eq!(e.to_string(), "the usage panel did not appear");
+            }
+            other => panic!("expected TimedOut, got {other:?}"),
+        }
+        assert!(start.elapsed() < Duration::from_secs(6));
+        let captured = std::fs::read(&capture).unwrap();
+        assert_eq!(captured, b"/usage\r", "unexpected bytes written on timeout: {captured:?}");
+        assert!(!captured.contains(&0x1b), "Escape must not be written on timeout");
+        assert!(!captured.contains(&0x03), "Ctrl-C must not be written on timeout");
+    }
+
+    #[test]
+    fn late_signed_out_banner_during_settle_aborts_before_typing() {
+        let dir = tempfile::tempdir().unwrap();
+        let capture = dir.path().join("capture");
+        std::fs::write(&capture, b"").unwrap();
+        let script = format!(
+            "stty -icanon -echo -icrnl -isig min 1 time 0 2>/dev/null || true; \
+             printf 'ready> '; \
+             sleep 0.2; \
+             printf '\\nNot logged in\\n'; \
+             dd bs=1 >> {} 2>/dev/null",
+            sh_quote(&capture),
+        );
+        let signed_out = Regex::new("Not logged in").unwrap();
+        let ready = Regex::new("ready>").unwrap();
+        let done = Regex::new(r"Weekly \d+% used").unwrap();
+        let s = Script {
+            signed_out: &signed_out,
+            ready: &ready,
+            done: &done,
+            dismiss: true,
+            settle: Duration::ZERO,
+            timeout: Duration::from_secs(10),
+            trust: None,
+        };
+        let env = env(dir.path(), &[]);
+        let err = read_usage(Path::new("/bin/sh"), &["-c", &script], &env, dir.path(), &s).unwrap_err();
+        assert!(matches!(err, UsageError::SignedOut), "expected SignedOut, got {err:?}");
+        assert!(std::fs::read(&capture).unwrap().is_empty());
     }
 
     #[test]

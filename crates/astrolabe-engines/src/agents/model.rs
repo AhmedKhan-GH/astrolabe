@@ -92,6 +92,8 @@ pub enum Status {
     /// The first check has not finished.
     Checking,
     Ok,
+    /// The provider's CLI showed a signed-out screen; `detail` is "Sign in needed".
+    SignInNeeded,
     /// Something is missing that the user can add, such as an API key or
     /// a sign-in. `detail` says what.
     Setup,
@@ -276,6 +278,7 @@ pub struct StatusSummary {
     pub total: usize,
     pub ok: usize,
     pub checking: usize,
+    pub sign_in_needed: usize,
     pub setup: usize,
     pub not_installed: usize,
     pub unavailable: usize,
@@ -290,6 +293,7 @@ pub fn summarize_limits(limits: &BTreeMap<Provider, Limit>, now: f64) -> StatusS
         match limit.status {
             Status::Checking => summary.checking += 1,
             Status::Ok => summary.ok += 1,
+            Status::SignInNeeded => summary.sign_in_needed += 1,
             Status::Setup => summary.setup += 1,
             Status::NotInstalled => summary.not_installed += 1,
             Status::Unavailable => summary.unavailable += 1,
@@ -449,13 +453,17 @@ mod tests {
         a.checked_at = 1000.0;
         let mut b = Limit::new(Provider::Grok, Status::Setup, "Sign in");
         b.checked_at = 1200.0;
+        let mut c = Limit::new(Provider::Gemini, Status::SignInNeeded, "Sign in needed");
+        c.checked_at = 1300.0;
         map.insert(Provider::Glm, a);
         map.insert(Provider::Grok, b);
+        map.insert(Provider::Gemini, c);
         let summary = summarize_limits(&map, 1500.0);
-        assert_eq!(summary.total, 2);
+        assert_eq!(summary.total, 3);
         assert_eq!(summary.ok, 1);
         assert_eq!(summary.setup, 1);
-        assert_eq!(summary.newest_check, Some(1200.0));
+        assert_eq!(summary.sign_in_needed, 1);
+        assert_eq!(summary.newest_check, Some(1300.0));
         assert_eq!(summary.highest_used_pct, Some(40.0));
     }
 }
