@@ -484,7 +484,10 @@ impl GitHub {
                 let reset = self.limit.lock().unwrap().reset.unwrap_or_else(|| now_secs() + 60);
                 stale(cached, "rate limited", Error::RateLimited { reset: at(reset) })
             }
-            404 => Err(Error::NotFound),
+            404 => {
+                let _ = std::fs::remove_file(&path);
+                Err(Error::NotFound)
+            }
             code => stale(cached, &format!("HTTP {code}"), Error::Status(code)),
         }
     }
@@ -679,8 +682,10 @@ mod tests {
         env.fake.push(Ok(ok(PUBLIC_PUSH))).push(Ok(resp(404, "{}")));
         let gh = env.client();
         gh.repo(SLUG, HOUR).unwrap();
+        assert!(env.cache_file().exists());
         env.age_cache(7200);
         assert_eq!(gh.repo(SLUG, HOUR).unwrap_err(), Error::NotFound);
+        assert!(!env.cache_file().exists(), "404 must remove stale cache file");
     }
 
     #[test]

@@ -2,7 +2,7 @@
 //! matching against local clones. Uses the [`GitHub`] client's in-memory token,
 //! disk cache, per-page ETags (`If-None-Match`), and rate-limit tracking.
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -12,8 +12,11 @@ pub use super::model::GhListedRepo;
 use super::model::Repo;
 use super::remote;
 
-/// Minimum interval between GitHub account list refreshes (15 minutes).
-pub const LIST_MAX_AGE: Duration = Duration::from_secs(900);
+/// Minimum interval between GitHub account list refreshes (5 minutes).
+pub const LIST_MAX_AGE: Duration = Duration::from_secs(300);
+
+/// Interval between conditional active organization membership checks (2 minutes).
+pub const MEMBERSHIPS_EVERY: Duration = Duration::from_secs(120);
 
 /// GitHub REST API maximum page size for `/user/repos`.
 pub const PER_PAGE: usize = 100;
@@ -22,6 +25,17 @@ pub const PER_PAGE: usize = 100;
 const MAX_PAGES: usize = 50;
 
 const CACHE_FILE: &str = "user_repos.json";
+const MEMBERSHIPS_CACHE_FILE: &str = "org_memberships.json";
+
+/// Result of checking active organization memberships (`GET /user/memberships/orgs?state=active`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MembershipCheck {
+    pub orgs: BTreeSet<String>,
+    /// True when a previous organization set was cached and the new active set differs.
+    pub changed: bool,
+    pub origin: Origin,
+    pub fetched_at: SystemTime,
+}
 
 // ---- wire and disk formats --------------------------------------------------
 
@@ -99,6 +113,20 @@ struct ListCacheEntry {
     pages: Vec<CachedPage>,
 }
 
+#[derive(Deserialize)]
+struct WireOrgMembership {
+    #[serde(default)]
+    state: Option<String>,
+    organization: WireOwner,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+struct MembershipsCacheEntry {
+    etag: Option<String>,
+    fetched_at: u64,
+    orgs: BTreeSet<String>,
+}
+
 /// Parses an ISO-8601 timestamp (such as GitHub's `pushed_at`) into a [`SystemTime`].
 pub fn parse_timestamp(text: &str) -> Option<SystemTime> {
     let ts: jiff::Timestamp = text.trim().parse().ok()?;
@@ -140,6 +168,23 @@ pub fn parse_user_repos(body: &str) -> Result<Vec<GhListedRepo>, String> {
             }
         })
         .collect())
+}
+
+/// Parses `GET /user/memberships/orgs?state=active` JSON into normalized lowercase
+/// active organization logins.
+pub fn parse_org_memberships(body: &str) -> Result<BTreeSet<String>, String> {
+    let items: Vec<WireOrgMembership> = serde_json::from_str(body).map_err(|e| e.to_string())?;
+    let mut orgs = BTreeSet::new();
+    for w in items {
+        if !w.state.as_deref().is_none_or(|s| s.eq_ignore_ascii_case("active")) {
+            continue;
+        }
+        let login = w.organization.login.trim().to_ascii_lowercase();
+        if !login.is_empty() {
+            orgs.insert(login);
+        }
+    }
+    Ok(orgs)
 }
 
 fn flatten_pages(pages: &[CachedPage]) -> Vec<GhListedRepo> {
@@ -197,11 +242,14 @@ impl GitHub {
     /// When unauthenticated (no `gh` token in memory), returns an empty list cleanly
     /// without making any network request.
     pub fn user_repos(&self, max_age: Duration) -> Result<Fetched<Vec<GhListedRepo>>, Error> {
+        let path = self.cache_dir().join(CACHE_FILE);
         let Some(token) = self.current_token() else {
+            if path.exists() {
+                let _ = std::fs::remove_file(&path);
+            }
             return Ok(Fetched { value: Vec::new(), origin: Origin::Cache, fetched_at: UNIX_EPOCH });
         };
 
-        let path = self.cache_dir().join(CACHE_FILE);
         let cached =
             std::fs::read_to_string(&path).ok().and_then(|s| serde_json::from_str::<ListCacheEntry>(&s).ok());
         let stale = |cached: Option<ListCacheEntry>, reason: &str, err: Error| match cached {
@@ -290,6 +338,103 @@ impl GitHub {
         let origin = if any_network { Origin::Network } else { Origin::NotModified };
         Ok(Fetched { value, origin, fetched_at: at(fetched_at) })
     }
+
+    /// Checks active organization memberships via `GET /user/memberships/orgs?state=active`
+    /// using a cached ETag (`org_memberships.json`).
+    pub fn org_memberships(&self, max_age: Duration) -> Result<MembershipCheck, Error> {
+        let path = self.cache_dir().join(MEMBERSHIPS_CACHE_FILE);
+        let Some(token) = self.current_token() else {
+            let had_orgs = path.exists()
+                && std::fs::read_to_string(&path)
+                    .ok()
+                    .and_then(|s| serde_json::from_str::<MembershipsCacheEntry>(&s).ok())
+                    .is_some_and(|e| !e.orgs.is_empty());
+            if had_orgs {
+                let _ = std::fs::remove_file(&path);
+                let _ = std::fs::remove_file(self.cache_dir().join(CACHE_FILE));
+            }
+            return Ok(MembershipCheck {
+                orgs: BTreeSet::new(),
+                changed: had_orgs,
+                origin: Origin::Cache,
+                fetched_at: UNIX_EPOCH,
+            });
+        };
+
+        let cached = std::fs::read_to_string(&path)
+            .ok()
+            .and_then(|s| serde_json::from_str::<MembershipsCacheEntry>(&s).ok());
+        let stale = |cached: Option<MembershipsCacheEntry>, reason: &str, err: Error| match cached {
+            Some(entry) => Ok(MembershipCheck {
+                orgs: entry.orgs,
+                changed: false,
+                origin: Origin::Stale(reason.to_owned()),
+                fetched_at: at(entry.fetched_at),
+            }),
+            None => Err(err),
+        };
+
+        // 1. Fresh enough.
+        if let Some(entry) = &cached
+            && now_secs().saturating_sub(entry.fetched_at) < max_age.as_secs()
+        {
+            let entry = cached.unwrap();
+            return Ok(MembershipCheck {
+                orgs: entry.orgs,
+                changed: false,
+                origin: Origin::Cache,
+                fetched_at: at(entry.fetched_at),
+            });
+        }
+
+        // 2. Known rate limit exhausted for authenticated requests.
+        if let Some(reset) = self.rate_limited_reset(true) {
+            return stale(cached, "rate limited", Error::RateLimited { reset: at(reset) });
+        }
+
+        // 3. Conditional request.
+        let url = format!("{API}/user/memberships/orgs?state=active");
+        let etag = cached.as_ref().and_then(|c| c.etag.as_deref());
+        let resp = match self.get_raw(&url, etag, Some(&token)) {
+            Ok(resp) => resp,
+            Err(msg) => return stale(cached, "offline", Error::Network(msg)),
+        };
+
+        match resp.status {
+            200 => match parse_org_memberships(&resp.body) {
+                Ok(orgs) => {
+                    let changed = cached.as_ref().is_some_and(|c| c.orgs != orgs);
+                    let fetched_at = now_secs();
+                    let entry = MembershipsCacheEntry { etag: resp.etag, fetched_at, orgs: orgs.clone() };
+                    self.write_json(&path, &entry);
+                    Ok(MembershipCheck { orgs, changed, origin: Origin::Network, fetched_at: at(fetched_at) })
+                }
+                Err(msg) => stale(cached, "bad response", Error::Parse(msg)),
+            },
+            304 => match cached {
+                Some(mut entry) => {
+                    entry.fetched_at = now_secs();
+                    if resp.etag.is_some() {
+                        entry.etag = resp.etag;
+                    }
+                    self.write_json(&path, &entry);
+                    Ok(MembershipCheck {
+                        orgs: entry.orgs,
+                        changed: false,
+                        origin: Origin::NotModified,
+                        fetched_at: at(entry.fetched_at),
+                    })
+                }
+                None => Err(Error::Status(304)),
+            },
+            403 | 429 if resp.remaining == Some(0) || resp.retry_after.is_some() => {
+                let reset = self.current_reset().unwrap_or_else(|| now_secs() + 60);
+                stale(cached, "rate limited", Error::RateLimited { reset: at(reset) })
+            }
+            404 => Err(Error::NotFound),
+            code => stale(cached, &format!("HTTP {code}"), Error::Status(code)),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -303,12 +448,19 @@ mod tests {
     use crate::repos::model::{Changes, Found, Head, IdeSource, Relation, Remote, Stats};
 
     const SINGLE_PAGE: &str = include_str!("../../tests/fixtures/github/user_repos_single.json");
+    const SHRUNK: &str = include_str!("../../tests/fixtures/github/user_repos_shrunk.json");
     const PAGE_1: &str = include_str!("../../tests/fixtures/github/user_repos_page1.json");
     const PAGE_2: &str = include_str!("../../tests/fixtures/github/user_repos_page2.json");
+    const ORGS_TWO: &str = include_str!("../../tests/fixtures/github/org_memberships_two.json");
+    const ORGS_ONE: &str = include_str!("../../tests/fixtures/github/org_memberships_one.json");
     const RATE_LIMITED: &str = include_str!("../../tests/fixtures/github/rate_limited_403.json");
 
     const ETAG_1: &str = "W/\"list-page-1-etag\"";
     const ETAG_2: &str = "W/\"list-page-2-etag\"";
+    const ETAG_3: &str = "W/\"list-page-3-etag\"";
+    const ETAG_M1: &str = "W/\"orgs-etag-1\"";
+    const ETAG_M2: &str = "W/\"orgs-etag-2\"";
+    const ETAG_M3: &str = "W/\"orgs-etag-3\"";
 
     type Seen = Vec<(String, Option<String>)>;
 
@@ -384,9 +536,20 @@ mod tests {
             self.dir.join(CACHE_FILE)
         }
 
+        fn memberships_cache_file(&self) -> PathBuf {
+            self.dir.join(MEMBERSHIPS_CACHE_FILE)
+        }
+
         fn age_cache(&self, secs: u64) {
             let path = self.cache_file();
             let mut e: ListCacheEntry = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+            e.fetched_at = now_secs() - secs;
+            std::fs::write(&path, serde_json::to_vec(&e).unwrap()).unwrap();
+        }
+
+        fn age_memberships_cache(&self, secs: u64) {
+            let path = self.memberships_cache_file();
+            let mut e: MembershipsCacheEntry = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
             e.fetched_at = now_secs() - secs;
             std::fs::write(&path, serde_json::to_vec(&e).unwrap()).unwrap();
         }
@@ -551,8 +714,8 @@ mod tests {
         let first = gh.user_repos(LIST_MAX_AGE).unwrap();
         assert_eq!(first.value.len(), 102);
 
-        // Age cache past 15 minutes (900s).
-        env.age_cache(950);
+        // Age cache past 5 minutes (300s).
+        env.age_cache(305);
         let second = gh.user_repos(LIST_MAX_AGE).unwrap();
         assert_eq!(second.origin, Origin::NotModified);
         assert_eq!(second.value, first.value);
@@ -647,5 +810,191 @@ mod tests {
                 "cobalt-systems/kestrel-proto",
             ]
         );
+    }
+
+    #[test]
+    fn shrinking_list_single_page_and_multi_page_drop_removed_repos() {
+        // Single-page shrink: 3 repos -> 2 repos with a new ETag.
+        let env = Env::new();
+        env.fake.push(Ok(ok_etag(SINGLE_PAGE, ETAG_1))).push(Ok(ok_etag(SHRUNK, ETAG_2)));
+        let gh = env.client(Some("gho_tok"));
+        let first = gh.user_repos(LIST_MAX_AGE).unwrap();
+        assert_eq!(first.value.len(), 3);
+        assert!(first.value.iter().any(|r| r.full_name == "example-org/empty-draft"));
+
+        env.age_cache(305);
+        let shrunk = gh.user_repos(LIST_MAX_AGE).unwrap();
+        assert_eq!(shrunk.origin, Origin::Network);
+        assert_eq!(shrunk.value.len(), 2);
+        assert!(!shrunk.value.iter().any(|r| r.full_name == "example-org/empty-draft"));
+        assert_eq!(env.fake.requests()[1].1.as_deref(), Some(ETAG_1));
+
+        // Multi-page shrink: 2 pages (102 repos) -> 1 page (2 repos), dropping cached page 2.
+        let env = Env::new();
+        env.fake
+            .push(Ok(ok_etag(PAGE_1, ETAG_1)))
+            .push(Ok(ok_etag(PAGE_2, ETAG_2)))
+            .push(Ok(ok_etag(SHRUNK, ETAG_3)));
+        let gh = env.client(Some("gho_tok"));
+        let full = gh.user_repos(LIST_MAX_AGE).unwrap();
+        assert_eq!(full.value.len(), 102);
+        assert!(full.value.iter().any(|r| r.full_name == "cobalt-systems/kestrel-proto"));
+
+        let reduced = gh.user_repos(Duration::ZERO).unwrap();
+        assert_eq!(reduced.origin, Origin::Network);
+        assert_eq!(reduced.value.len(), 2);
+        assert!(!reduced.value.iter().any(|r| r.full_name == "cobalt-systems/kestrel-proto"));
+        assert_eq!(env.fake.requests().len(), 3, "page 2 must not be fetched once page 1 is shorter than 100");
+        assert_eq!(env.fake.requests()[2].1.as_deref(), Some(ETAG_1));
+
+        // Cached disk entry now holds only the 1-page shrunken result.
+        let cached = gh.user_repos(LIST_MAX_AGE).unwrap();
+        assert_eq!(cached.origin, Origin::Cache);
+        assert_eq!(cached.value.len(), 2);
+    }
+
+    #[test]
+    fn unchanged_list_honors_5_minute_cache_age_and_304() {
+        assert_eq!(LIST_MAX_AGE, Duration::from_secs(300));
+        let env = Env::new();
+        env.fake.push(Ok(ok_etag(SINGLE_PAGE, ETAG_1))).push(Ok(resp(304, "")));
+        let gh = env.client(Some("gho_tok"));
+        let first = gh.user_repos(LIST_MAX_AGE).unwrap();
+        assert_eq!(first.origin, Origin::Network);
+
+        // Under 5 minutes (290s) hits cache with zero requests.
+        env.age_cache(290);
+        let hit = gh.user_repos(LIST_MAX_AGE).unwrap();
+        assert_eq!(hit.origin, Origin::Cache);
+        assert_eq!(hit.value, first.value);
+        assert_eq!(env.fake.requests().len(), 1);
+
+        // Past 5 minutes (305s) sends If-None-Match and reuses cache on 304.
+        env.age_cache(305);
+        let revalidated = gh.user_repos(LIST_MAX_AGE).unwrap();
+        assert_eq!(revalidated.origin, Origin::NotModified);
+        assert_eq!(revalidated.value, first.value);
+        assert_eq!(env.fake.requests().len(), 2);
+        assert_eq!(env.fake.requests()[1].1.as_deref(), Some(ETAG_1));
+    }
+
+    #[test]
+    fn refresh_with_zero_max_age_sends_cached_etags_across_all_pages() {
+        let env = Env::new();
+        env.fake
+            .push(Ok(ok_etag(PAGE_1, ETAG_1)))
+            .push(Ok(ok_etag(PAGE_2, ETAG_2)))
+            .push(Ok(resp(304, "")))
+            .push(Ok(resp(304, "")));
+        let gh = env.client(Some("gho_tok"));
+        let first = gh.user_repos(LIST_MAX_AGE).unwrap();
+        assert_eq!(first.value.len(), 102);
+
+        // Immediately (age 0s), Duration::ZERO ignores LIST_MAX_AGE but sends both cached ETags.
+        let refreshed = gh.user_repos(Duration::ZERO).unwrap();
+        assert_eq!(refreshed.origin, Origin::NotModified);
+        assert_eq!(refreshed.value, first.value);
+        let reqs = env.fake.requests();
+        assert_eq!(reqs.len(), 4);
+        assert_eq!(reqs[2].1.as_deref(), Some(ETAG_1));
+        assert_eq!(reqs[3].1.as_deref(), Some(ETAG_2));
+    }
+
+    #[test]
+    fn org_memberships_tracks_changes_etags_304_and_signout_cleanup() {
+        assert_eq!(MEMBERSHIPS_EVERY, Duration::from_secs(120));
+
+        // parse_org_memberships filters non-active and blank entries and lowercases logins.
+        let parsed = parse_org_memberships(
+            r#"[
+                {"state":"active","organization":{"login":" Northstar-Labs "}},
+                {"state":"pending","organization":{"login":"invited-org"}},
+                {"state":"active","organization":{"login":"  "}},
+                {"organization":{"login":"Cobalt-Systems"}}
+            ]"#,
+        )
+        .unwrap();
+        assert_eq!(parsed, BTreeSet::from(["cobalt-systems".to_owned(), "northstar-labs".to_owned()]));
+
+        // Signed-out with no cache makes zero network calls and creates no directory.
+        let env = Env::new();
+        let anon = env.client(None);
+        let empty = anon.org_memberships(MEMBERSHIPS_EVERY).unwrap();
+        assert!(empty.orgs.is_empty());
+        assert!(!empty.changed);
+        assert_eq!(empty.origin, Origin::Cache);
+        assert!(env.fake.requests().is_empty());
+        assert!(!env.dir.exists());
+
+        // Seed two active organizations.
+        env.fake
+            .push(Ok(ok_etag(ORGS_TWO, ETAG_M1)))
+            .push(Ok(resp(304, "")))
+            .push(Ok(ok_etag(ORGS_TWO, ETAG_M1)))
+            .push(Ok(ok_etag(ORGS_ONE, ETAG_M2)))
+            .push(Ok(ok_etag(ORGS_TWO, ETAG_M3)))
+            .push(Ok(ok_etag(SINGLE_PAGE, ETAG_1)));
+        let gh = env.client(Some("gho_tok"));
+        let first = gh.org_memberships(MEMBERSHIPS_EVERY).unwrap();
+        assert_eq!(first.origin, Origin::Network);
+        assert!(!first.changed, "first check has no previous cache to differ from");
+        assert_eq!(first.orgs, BTreeSet::from(["cobalt-systems".to_owned(), "northstar-labs".to_owned()]));
+        assert_eq!(
+            env.fake.requests()[0],
+            ("https://api.github.com/user/memberships/orgs?state=active".into(), None),
+        );
+
+        // Fresh cache hit within 2 minutes.
+        let hit = gh.org_memberships(MEMBERSHIPS_EVERY).unwrap();
+        assert_eq!(hit.origin, Origin::Cache);
+        assert!(!hit.changed);
+        assert_eq!(env.fake.requests().len(), 1);
+
+        // After 2 minutes, sends If-None-Match and returns changed: false on 304.
+        env.age_memberships_cache(125);
+        let not_mod = gh.org_memberships(MEMBERSHIPS_EVERY).unwrap();
+        assert_eq!(not_mod.origin, Origin::NotModified);
+        assert!(!not_mod.changed);
+        assert_eq!(env.fake.requests()[1].1.as_deref(), Some(ETAG_M1));
+
+        // 200 with identical org set reports changed: false.
+        let same = gh.org_memberships(Duration::ZERO).unwrap();
+        assert_eq!(same.origin, Origin::Network);
+        assert!(!same.changed);
+        assert_eq!(env.fake.requests()[2].1.as_deref(), Some(ETAG_M1));
+
+        // 200 with an org removed reports changed: true.
+        let removed = gh.org_memberships(Duration::ZERO).unwrap();
+        assert_eq!(removed.origin, Origin::Network);
+        assert!(removed.changed);
+        assert_eq!(removed.orgs, BTreeSet::from(["northstar-labs".to_owned()]));
+        assert_eq!(env.fake.requests()[3].1.as_deref(), Some(ETAG_M1));
+
+        // 200 with an org added back reports changed: true and sends updated ETag.
+        let added = gh.org_memberships(Duration::ZERO).unwrap();
+        assert_eq!(added.origin, Origin::Network);
+        assert!(added.changed);
+        assert_eq!(added.orgs, BTreeSet::from(["cobalt-systems".to_owned(), "northstar-labs".to_owned()]));
+        assert_eq!(env.fake.requests()[4].1.as_deref(), Some(ETAG_M2));
+
+        // Populate user_repos.json, then sign out: org_memberships removes both cache files and reports changed: true.
+        gh.user_repos(LIST_MAX_AGE).unwrap();
+        assert!(env.cache_file().exists());
+        assert!(env.memberships_cache_file().exists());
+
+        let signed_out = env.client(None);
+        let cleared = signed_out.org_memberships(Duration::ZERO).unwrap();
+        assert!(cleared.orgs.is_empty());
+        assert!(cleared.changed);
+        assert!(!env.memberships_cache_file().exists());
+        assert!(!env.cache_file().exists());
+
+        // Signed-out user_repos also removes a stale user_repos.json on disk.
+        env.fake.push(Ok(ok_etag(SINGLE_PAGE, ETAG_1)));
+        gh.user_repos(LIST_MAX_AGE).unwrap();
+        assert!(env.cache_file().exists());
+        let cleared_list = signed_out.user_repos(LIST_MAX_AGE).unwrap();
+        assert!(cleared_list.value.is_empty());
+        assert!(!env.cache_file().exists());
     }
 }

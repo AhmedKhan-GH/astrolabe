@@ -25,6 +25,7 @@ pub use aggregate::Totals;
 pub use demo::{DEMO_NOW_SECS, DemoData, demo_data, demo_data_at};
 pub use engine::{Cmd, Engine, Msg};
 pub use github::{Error as GitHubError, Fetched, GitHub, Origin, RateLimit};
+pub use github_list::MembershipCheck;
 pub use index::Index;
 pub use model::{
     Changes, Commit, Config, CopyDiff, Discovery, Found, GhListedRepo, GhRepo, Head, Ide, IdeSource, Override,

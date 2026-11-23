@@ -480,6 +480,25 @@ pub fn local_time(t: SystemTime) -> String {
     format!("{:04}-{:02}-{:02} {:02}:{:02}", zoned.year(), zoned.month(), zoned.day(), zoned.hour(), zoned.minute())
 }
 
+/// `18:22` when `t` falls on the same local calendar day as `now`, otherwise `2026-11-14 18:22`.
+pub fn clock_time(t: SystemTime, now: SystemTime) -> String {
+    let to_zoned = |time: SystemTime| {
+        let secs = match time.duration_since(SystemTime::UNIX_EPOCH) {
+            Ok(d) => d.as_secs() as i64,
+            Err(e) => -(e.duration().as_secs() as i64),
+        };
+        jiff::Timestamp::from_second(secs).ok().map(|ts| ts.to_zoned(jiff::tz::TimeZone::system()))
+    };
+    let (Some(zt), Some(zn)) = (to_zoned(t), to_zoned(now)) else {
+        return String::new();
+    };
+    if (zt.year(), zt.month(), zt.day()) == (zn.year(), zn.month(), zn.day()) {
+        format!("{:02}:{:02}", zt.hour(), zt.minute())
+    } else {
+        format!("{:04}-{:02}-{:02} {:02}:{:02}", zt.year(), zt.month(), zt.day(), zt.hour(), zt.minute())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::time::Duration;
@@ -507,6 +526,19 @@ mod tests {
         let s = local_time(t);
         assert_eq!(s.len(), 16);
         assert!(s.starts_with("2025-11-1"));
+    }
+
+    #[test]
+    fn clock_time_shows_time_today_and_date_on_other_days() {
+        let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1_763_000_000);
+        let same_day = clock_time(now, now);
+        assert_eq!(same_day.len(), 5);
+        assert_eq!(same_day, &local_time(now)[11..16]);
+
+        let earlier = now - Duration::from_secs(2 * 86_400);
+        let other_day = clock_time(earlier, now);
+        assert_eq!(other_day.len(), 16);
+        assert_eq!(other_day, local_time(earlier));
     }
 
     #[test]

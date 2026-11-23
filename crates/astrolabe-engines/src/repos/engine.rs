@@ -9,8 +9,8 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
-use super::github::{GitHub, Origin, RateLimit};
-use super::github_list::LIST_MAX_AGE;
+use super::github::{Error, GitHub, Origin, RateLimit};
+use super::github_list::{LIST_MAX_AGE, MEMBERSHIPS_EVERY};
 use super::model::{Config, CopyDiff, Discovery, Found, GhListedRepo, GhRepo, Relation, RemoteCheck, Repo, Stats};
 use super::watch::{WatchEvent, WatchedRepo, Watcher};
 use super::{config, discover, git, paths, related, remote};
@@ -23,7 +23,7 @@ const DISCOVER_EVERY: Duration = Duration::from_secs(600);
 const CONFIG_POLL: Duration = Duration::from_secs(3);
 /// GitHub answers younger than this are used without a request.
 const GITHUB_MAX_AGE: Duration = Duration::from_secs(6 * 3600);
-/// Authenticated GitHub account list is refreshed at most every 15 minutes.
+/// Authenticated GitHub account list is refreshed at most every 5 minutes.
 const GITHUB_LIST_EVERY: Duration = LIST_MAX_AGE;
 /// Copies are compared once reads have been quiet this long.
 const COPIES_QUIET: Duration = Duration::from_millis(1500);
@@ -31,6 +31,9 @@ const COPIES_QUIET: Duration = Duration::from_millis(1500);
 /// What the caller asks for.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Cmd {
+    /// Refresh the GitHub account list now (ignoring cache age, keeping ETags)
+    /// and run a full rescan of watched folders.
+    Refresh,
     /// Find repositories again and read them all.
     Rescan,
     /// Run `git ls-remote` now, for one repository or all.
@@ -51,13 +54,23 @@ pub enum Msg {
     Copies(Vec<CopyDiff>),
     Rate(RateLimit),
     Busy { reading: usize, checking: usize },
+    Refreshing(bool),
+    ListChecked {
+        at: Option<SystemTime>,
+        rate_limited_until: Option<SystemTime>,
+    },
     Watching(Result<(), String>),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum GhReq {
     Repo(String),
-    List,
+    /// Fetch account list; `force: true` uses `Duration::ZERO` (Refresh / membership change),
+    /// `force: false` uses `GITHUB_LIST_EVERY` (startup / 5-min schedule).
+    List { force: bool },
+    /// Check `GET /user/memberships/orgs?state=active`; `seed: true` uses `MEMBERSHIPS_EVERY` on startup,
+    /// `seed: false` uses `Duration::ZERO` on the 2-min timer.
+    Memberships { seed: bool },
 }
 
 enum Event {
@@ -67,6 +80,17 @@ enum Event {
     Read(PathBuf, Box<Result<Stats, String>>),
     Ls(PathBuf, Result<Option<String>, String>, SystemTime),
     Copies(Vec<CopyDiff>, HashMap<(PathBuf, PathBuf), (String, String)>),
+    GhListStarted,
+    GhListDone {
+        list: Option<Vec<GhListedRepo>>,
+        checked_at: Option<SystemTime>,
+        rate_limited_until: Option<SystemTime>,
+        rate: Option<RateLimit>,
+    },
+    GhRateLimited {
+        reset: Option<SystemTime>,
+        rate: RateLimit,
+    },
 }
 
 pub struct Engine {
@@ -245,11 +269,15 @@ struct Coordinator {
     copies_running: bool,
     discovering: bool,
     discover_again: bool,
+    refresh_discovering: bool,
+    gh_list_in_flight: usize,
+    refreshing: bool,
     next_full_read: Instant,
     next_discover: Instant,
     next_remote_sweep: Instant,
     next_config_poll: Instant,
     next_github_list: Instant,
+    next_github_memberships: Instant,
     busy: (usize, usize),
 }
 
@@ -289,7 +317,7 @@ impl Coordinator {
                 })
                 .expect("check thread");
         }
-        let gh_tx = spawn_github(cache_dir.join("github"), out.clone());
+        let gh_tx = spawn_github(cache_dir.join("github"), ev.clone(), out.clone());
         Self::with_queues(ev, out, config_file, reads, checks, gh_tx)
     }
 
@@ -326,11 +354,15 @@ impl Coordinator {
             copies_running: false,
             discovering: false,
             discover_again: false,
+            refresh_discovering: false,
+            gh_list_in_flight: 0,
+            refreshing: false,
             next_full_read: now + FULL_READ_EVERY,
             next_discover: now + DISCOVER_EVERY,
             next_remote_sweep: now + Duration::from_secs(remote_minutes(5)),
             next_config_poll: now + CONFIG_POLL,
             next_github_list: now + GITHUB_LIST_EVERY,
+            next_github_memberships: now + MEMBERSHIPS_EVERY,
             busy: (usize::MAX, usize::MAX),
         }
     }
@@ -339,7 +371,9 @@ impl Coordinator {
         self.load_config();
         self.start_watcher();
         self.discover();
-        self.request_github_list();
+        self.request_github_list(false);
+        let _ = self.gh_tx.send(GhReq::Memberships { seed: true });
+        self.report_refreshing();
         loop {
             let wait = self.next_deadline().saturating_duration_since(Instant::now());
             match rx.recv_timeout(wait) {
@@ -349,6 +383,7 @@ impl Coordinator {
             }
             self.tick();
             self.report_busy();
+            self.report_refreshing();
         }
     }
 
@@ -358,7 +393,8 @@ impl Coordinator {
             .min(self.next_discover)
             .min(self.next_remote_sweep)
             .min(self.next_config_poll)
-            .min(self.next_github_list);
+            .min(self.next_github_list)
+            .min(self.next_github_memberships);
         if let Some(due) = self.copies_due {
             t = t.min(due);
         }
@@ -367,11 +403,23 @@ impl Coordinator {
 
     fn handle(&mut self, event: Event) {
         match event {
+            Event::Cmd(Cmd::Refresh) => {
+                if self.config_changed() {
+                    self.load_config();
+                    self.start_watcher();
+                }
+                self.refresh_discovering = true;
+                self.next_discover = Instant::now() + DISCOVER_EVERY;
+                self.discover();
+                self.request_github_list(true);
+                self.report_refreshing();
+            }
             Event::Cmd(Cmd::Rescan) => {
                 if self.config_changed() {
                     self.load_config();
                     self.start_watcher();
                 }
+                self.next_discover = Instant::now() + DISCOVER_EVERY;
                 self.discover();
             }
             Event::Cmd(Cmd::CheckRemotes(None)) => self.check_all(),
@@ -404,6 +452,34 @@ impl Coordinator {
                 self.copy_results = diffs.clone();
                 self.out.send(Msg::Copies(diffs));
             }
+            Event::GhListStarted => {
+                let now = Instant::now();
+                self.last_github_list = Some(now);
+                self.next_github_list = now + GITHUB_LIST_EVERY;
+                self.gh_list_in_flight += 1;
+                self.report_refreshing();
+            }
+            Event::GhListDone { list, checked_at, rate_limited_until, rate } => {
+                self.gh_list_in_flight = self.gh_list_in_flight.saturating_sub(1);
+                let had_list = list.is_some();
+                if let Some(list) = list {
+                    self.out.send(Msg::GitHubList(list));
+                }
+                if let Some(rate) = rate {
+                    self.out.send(Msg::Rate(rate));
+                }
+                if checked_at.is_some() || rate_limited_until.is_some() || had_list {
+                    self.out.send(Msg::ListChecked { at: checked_at, rate_limited_until });
+                }
+                self.report_refreshing();
+            }
+            Event::GhRateLimited { reset, rate } => {
+                self.out.send(Msg::Rate(rate));
+                let until = reset.or_else(|| (rate.remaining == Some(0)).then_some(rate.reset).flatten());
+                if until.is_some() {
+                    self.out.send(Msg::ListChecked { at: None, rate_limited_until: until });
+                }
+            }
         }
     }
 
@@ -432,9 +508,13 @@ impl Coordinator {
             self.next_remote_sweep = now + self.remote_interval();
             self.check_all();
         }
+        if now >= self.next_github_memberships {
+            self.next_github_memberships = now + MEMBERSHIPS_EVERY;
+            let _ = self.gh_tx.send(GhReq::Memberships { seed: false });
+        }
         if now >= self.next_github_list {
             self.next_github_list = now + GITHUB_LIST_EVERY;
-            self.request_github_list();
+            self.request_github_list(false);
         }
         if self.copies_due.is_some_and(|t| now >= t) && !self.copies_running {
             self.copies_due = None;
@@ -447,6 +527,14 @@ impl Coordinator {
         if busy != self.busy {
             self.busy = busy;
             self.out.send(Msg::Busy { reading: busy.0, checking: busy.1 });
+        }
+    }
+
+    fn report_refreshing(&mut self) {
+        let active = self.refresh_discovering || self.gh_list_in_flight > 0;
+        if active != self.refreshing {
+            self.refreshing = active;
+            self.out.send(Msg::Refreshing(active));
         }
     }
 
@@ -561,17 +649,33 @@ impl Coordinator {
         self.discovering = false;
         discovery.repos.retain(|f| !self.config.removes_repo(&f.path));
         self.discovery_errors = discovery.errors.clone();
-        self.found = discovery.repos.clone();
+        let old_found = std::mem::replace(&mut self.found, discovery.repos.clone());
         let ids: HashSet<&PathBuf> = self.found.iter().map(|f| &f.path).collect();
+        for old in &old_found {
+            if !ids.contains(&old.path) {
+                self.reads.remove(&old.path);
+                self.checks.remove(&old.path);
+            }
+        }
         self.stats.retain(|p, _| ids.contains(p));
         self.ls.retain(|p, _| ids.contains(p));
         self.last_check.retain(|p, _| ids.contains(p));
+        let prev_copy_len = self.copy_results.len();
+        self.copies.retain(|(a, b), _| ids.contains(a) && ids.contains(b));
+        self.copy_results.retain(|d| ids.contains(&d.a) && ids.contains(&d.b));
         self.out.send(Msg::Discovered(discovery));
+        if self.copy_results.len() != prev_copy_len {
+            self.out.send(Msg::Copies(self.copy_results.clone()));
+        }
         self.update_watched();
         self.read_all();
         if std::mem::take(&mut self.discover_again) {
             self.discover();
         }
+        if !self.discovering {
+            self.refresh_discovering = false;
+        }
+        self.report_refreshing();
     }
 
     fn read_all(&mut self) {
@@ -641,14 +745,18 @@ impl Coordinator {
         }
     }
 
-    fn request_github_list(&mut self) {
+    fn request_github_list(&mut self, force: bool) {
         let now = Instant::now();
-        if self.last_github_list.is_some_and(|t| now.saturating_duration_since(t) < GITHUB_LIST_EVERY) {
+        if !force && self.last_github_list.is_some_and(|t| now.saturating_duration_since(t) < GITHUB_LIST_EVERY) {
             return;
         }
         self.last_github_list = Some(now);
         self.next_github_list = now + GITHUB_LIST_EVERY;
-        let _ = self.gh_tx.send(GhReq::List);
+        if force {
+            self.next_github_memberships = now + MEMBERSHIPS_EVERY;
+        }
+        self.gh_list_in_flight += 1;
+        let _ = self.gh_tx.send(GhReq::List { force });
     }
 
     // ---- copies
@@ -722,15 +830,40 @@ fn modified(path: &Path) -> Option<SystemTime> {
     std::fs::metadata(path).and_then(|m| m.modified()).ok()
 }
 
-/// The GitHub thread: repository queries and account listing, answered from
-/// the cache while young. The rate limit is read once a batch that hit the
-/// network is through.
-fn spawn_github(cache_dir: PathBuf, out: Out) -> Sender<GhReq> {
+fn run_user_repos(gh: &GitHub, max_age: Duration, force: bool, batch_touched_network: &mut bool) -> Event {
+    let (list, checked_at, rate_limited_until) = match gh.user_repos(max_age) {
+        Ok(fetched) => {
+            if !gh.has_token() {
+                (Some(Vec::new()), force.then(SystemTime::now), None)
+            } else {
+                if fetched.origin != Origin::Cache {
+                    *batch_touched_network = true;
+                }
+                let rate_limited_until = match &fetched.origin {
+                    Origin::Stale(reason) if reason == "rate limited" => gh.rate().reset,
+                    _ => None,
+                };
+                (Some(fetched.value), Some(fetched.fetched_at), rate_limited_until)
+            }
+        }
+        Err(Error::RateLimited { reset }) => (None, None, Some(reset)),
+        Err(_) => (None, None, None),
+    };
+    Event::GhListDone { list, checked_at, rate_limited_until, rate: Some(gh.rate()) }
+}
+
+/// The GitHub thread: repository queries, account listing, and membership checks,
+/// answered from the cache while young. The rate limit is read once a batch that
+/// hit the network is through.
+fn spawn_github(cache_dir: PathBuf, ev: Sender<Event>, out: Out) -> Sender<GhReq> {
+    spawn_github_with(GitHub::new(cache_dir), ev, out)
+}
+
+fn spawn_github_with(gh: GitHub, ev: Sender<Event>, out: Out) -> Sender<GhReq> {
     let (tx, rx) = mpsc::channel::<GhReq>();
     std::thread::Builder::new()
         .name("repo-github".into())
         .spawn(move || {
-            let gh = GitHub::new(cache_dir);
             let mut token_at: Option<Instant> = None;
             let mut pending: VecDeque<GhReq> = VecDeque::new();
             let mut batch_touched_network = false;
@@ -742,24 +875,71 @@ fn spawn_github(cache_dir: PathBuf, out: Out) -> Sender<GhReq> {
                     }
                 }
                 pending.extend(rx.try_iter());
-                if token_at.is_none_or(|t| t.elapsed() > GITHUB_LIST_EVERY) {
-                    gh.refresh_token();
-                    token_at = Some(Instant::now());
-                }
                 let Some(req) = pending.pop_front() else { continue };
                 match req {
                     GhReq::Repo(slug) => {
-                        batch_touched_network = true;
+                        if token_at.is_none_or(|t| t.elapsed() >= MEMBERSHIPS_EVERY) {
+                            gh.refresh_token();
+                            token_at = Some(Instant::now());
+                        }
                         if let Ok(fetched) = gh.repo(&slug, GITHUB_MAX_AGE) {
+                            if fetched.origin != Origin::Cache {
+                                batch_touched_network = true;
+                            }
                             out.send(Msg::GitHub(slug.to_lowercase(), fetched.value));
                         }
                     }
-                    GhReq::List => {
-                        if let Ok(fetched) = gh.user_repos(GITHUB_LIST_EVERY) {
-                            if gh.has_token() && fetched.origin != Origin::Cache {
+                    GhReq::List { force } => {
+                        if force {
+                            gh.refresh_token();
+                            token_at = Some(Instant::now());
+                            if let Ok(mc) = gh.org_memberships(Duration::ZERO)
+                                && gh.has_token()
+                                && mc.origin != Origin::Cache
+                            {
                                 batch_touched_network = true;
                             }
-                            out.send(Msg::GitHubList(fetched.value));
+                        } else if token_at.is_none_or(|t| t.elapsed() >= MEMBERSHIPS_EVERY) {
+                            gh.refresh_token();
+                            token_at = Some(Instant::now());
+                        }
+                        let max_age = if force { Duration::ZERO } else { GITHUB_LIST_EVERY };
+                        let done = run_user_repos(&gh, max_age, force, &mut batch_touched_network);
+                        if ev.send(done).is_err() {
+                            return;
+                        }
+                    }
+                    GhReq::Memberships { seed } => {
+                        gh.refresh_token();
+                        token_at = Some(Instant::now());
+                        let max_age = if seed { MEMBERSHIPS_EVERY } else { Duration::ZERO };
+                        match gh.org_memberships(max_age) {
+                            Ok(mc) => {
+                                if gh.has_token() && mc.origin != Origin::Cache {
+                                    batch_touched_network = true;
+                                }
+                                if mc.changed {
+                                    if ev.send(Event::GhListStarted).is_err() {
+                                        return;
+                                    }
+                                    let done = run_user_repos(&gh, Duration::ZERO, false, &mut batch_touched_network);
+                                    if ev.send(done).is_err() {
+                                        return;
+                                    }
+                                } else if matches!(&mc.origin, Origin::Stale(reason) if reason == "rate limited")
+                                    && ev
+                                        .send(Event::GhRateLimited { reset: gh.rate().reset, rate: gh.rate() })
+                                        .is_err()
+                                {
+                                    return;
+                                }
+                            }
+                            Err(Error::RateLimited { reset }) => {
+                                if ev.send(Event::GhRateLimited { reset: Some(reset), rate: gh.rate() }).is_err() {
+                                    return;
+                                }
+                            }
+                            Err(_) => {}
                         }
                     }
                 }
@@ -980,7 +1160,7 @@ mod tests {
     }
 
     #[test]
-    fn github_list_is_requested_at_most_once_per_15_minutes() {
+    fn github_list_is_requested_at_most_once_per_5_minutes() {
         let (_dir, file, config, _) = fixture();
         let (ev, _) = mpsc::channel();
         let (tx, _) = mpsc::channel();
@@ -988,11 +1168,426 @@ mod tests {
         let mut c = Coordinator::with_queues(ev, Out { tx, notify: Arc::new(|| {}) }, file, Queue::new(), Queue::new(), gh_tx);
         c.config = config;
 
-        c.request_github_list();
-        assert_eq!(gh_rx.try_recv().ok(), Some(GhReq::List));
+        c.request_github_list(false);
+        assert_eq!(gh_rx.try_recv().ok(), Some(GhReq::List { force: false }));
 
-        // Calling again immediately is throttled by the 15-minute window.
-        c.request_github_list();
+        // Calling again immediately is throttled by the 5-minute window.
+        c.request_github_list(false);
         assert!(gh_rx.try_recv().is_err());
+
+        // Manual refresh (force = true) ignores the 5-minute throttle.
+        c.request_github_list(true);
+        assert_eq!(gh_rx.try_recv().ok(), Some(GhReq::List { force: true }));
+    }
+
+    const USER_REPOS_SINGLE: &str = include_str!("../../tests/fixtures/github/user_repos_single.json");
+    const USER_REPOS_SHRUNK: &str = include_str!("../../tests/fixtures/github/user_repos_shrunk.json");
+    const ORGS_TWO: &str = include_str!("../../tests/fixtures/github/org_memberships_two.json");
+    const ORGS_ONE: &str = include_str!("../../tests/fixtures/github/org_memberships_one.json");
+    const RATE_LIMITED_403: &str = include_str!("../../tests/fixtures/github/rate_limited_403.json");
+
+    const ETAG_L1: &str = "W/\"engine-list-1\"";
+    const ETAG_L2: &str = "W/\"engine-list-2\"";
+    const ETAG_M1: &str = "W/\"engine-orgs-1\"";
+    const ETAG_M2: &str = "W/\"engine-orgs-2\"";
+
+    use super::super::github::{RawResponse, Transport};
+
+    type Seen = Vec<(String, Option<String>)>;
+
+    #[derive(Clone, Default)]
+    struct TestTransport {
+        script: Arc<Mutex<VecDeque<Result<RawResponse, String>>>>,
+        seen: Arc<(Mutex<Seen>, Condvar)>,
+    }
+
+    impl TestTransport {
+        fn push(&self, resp: Result<RawResponse, String>) -> &Self {
+            self.script.lock().unwrap().push_back(resp);
+            self
+        }
+
+        fn requests(&self) -> Seen {
+            self.seen.0.lock().unwrap().clone()
+        }
+
+        fn wait_requests(&self, count: usize) {
+            let (lock, cv) = &*self.seen;
+            let mut seen = lock.lock().unwrap();
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while seen.len() < count {
+                let left = deadline.saturating_duration_since(Instant::now());
+                assert!(!left.is_zero(), "timed out waiting for {count} requests (got {})", seen.len());
+                let (guard, _) = cv.wait_timeout(seen, left).unwrap();
+                seen = guard;
+            }
+        }
+    }
+
+    impl Transport for TestTransport {
+        fn get(&self, url: &str, etag: Option<&str>, _token: Option<&str>) -> Result<RawResponse, String> {
+            if url.ends_with("/rate_limit") {
+                return Err("rate_limit skipped in unit test".into());
+            }
+            let next = self.script.lock().unwrap().pop_front().expect("unscripted request");
+            let (lock, cv) = &*self.seen;
+            lock.lock().unwrap().push((url.to_owned(), etag.map(str::to_owned)));
+            cv.notify_all();
+            next
+        }
+    }
+
+    fn gh_resp(status: u16, etag: Option<&str>, body: &str, remaining: u32, reset: u64) -> RawResponse {
+        RawResponse {
+            status,
+            etag: etag.map(str::to_owned),
+            remaining: Some(remaining),
+            limit: Some(5000),
+            reset: Some(reset),
+            retry_after: None,
+            body: body.to_owned(),
+        }
+    }
+
+    fn future_unix_secs(offset: u64) -> u64 {
+        SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap().as_secs() + offset
+    }
+
+    fn gh_coordinator(
+        config: Config,
+        file: PathBuf,
+        cache_dir: PathBuf,
+        fake: &TestTransport,
+        token_source: fn() -> Option<String>,
+    ) -> (Coordinator, Receiver<Event>, Receiver<Msg>) {
+        let (ev_tx, ev_rx) = mpsc::channel();
+        let (msg_tx, msg_rx) = mpsc::channel();
+        let out = Out { tx: msg_tx, notify: Arc::new(|| {}) };
+        let mut gh = GitHub::with_transport(cache_dir, Box::new(fake.clone()));
+        gh.set_token_source(token_source);
+        let gh_tx = spawn_github_with(gh, ev_tx.clone(), out.clone());
+        let mut c = Coordinator::with_queues(ev_tx, out, file.clone(), Queue::new(), Queue::new(), gh_tx);
+        c.config = config;
+        c.config_stamp = modified(&file);
+        (c, ev_rx, msg_rx)
+    }
+
+    #[test]
+    fn membership_change_triggers_immediate_full_refresh() {
+        let (_dir, file, config, _) = fixture();
+        let cache = tempfile::tempdir().unwrap();
+        let fake = TestTransport::default();
+        let reset = future_unix_secs(3600);
+
+        // Initial list with northstar-labs + cobalt-systems repos, then initial 2-org membership seed.
+        let initial_list = r#"[
+            {"id":900101,"name":"Sextant-Core","full_name":"Northstar-Labs/Sextant-Core","private":true,"owner":{"login":"Northstar-Labs"},"html_url":"https://github.com/Northstar-Labs/Sextant-Core","default_branch":"main","visibility":"private","pushed_at":"2026-11-18T10:31:40Z"},
+            {"id":900102,"name":"orbit-scheduler","full_name":"northstar-labs/orbit-scheduler","private":false,"owner":{"login":"northstar-labs"},"html_url":"https://github.com/northstar-labs/orbit-scheduler","default_branch":"trunk","visibility":"public","pushed_at":"2026-11-17T08:15:00Z"},
+            {"id":901102,"name":"kestrel-proto","full_name":"cobalt-systems/kestrel-proto","private":true,"owner":{"login":"cobalt-systems"},"html_url":"https://github.com/cobalt-systems/kestrel-proto","default_branch":"trunk","visibility":"internal","pushed_at":"2026-11-10T09:30:00Z"}
+        ]"#;
+        fake.push(Ok(gh_resp(200, Some(ETAG_L1), initial_list, 4999, reset)))
+            .push(Ok(gh_resp(200, Some(ETAG_M1), ORGS_TWO, 4998, reset)));
+
+        let (mut c, ev_rx, msg_rx) =
+            gh_coordinator(config, file, cache.path().to_path_buf(), &fake, || Some("gho_test".into()));
+
+        // Seed initial list and memberships so user_repos.json is fresh (< 5 minutes old).
+        c.request_github_list(false);
+        c.report_refreshing();
+        let _ = c.gh_tx.send(GhReq::Memberships { seed: true });
+        let ev = ev_rx.recv_timeout(Duration::from_secs(5)).expect("initial GhListDone");
+        assert!(matches!(ev, Event::GhListDone { .. }));
+        c.handle(ev);
+        fake.wait_requests(2);
+        msg_rx.try_iter().for_each(drop);
+
+        // 2-minute membership check returning 304 sends ETAG_M1 and makes NO /user/repos request.
+        fake.push(Ok(gh_resp(304, None, "", 4997, reset)));
+        c.next_github_memberships = Instant::now() - Duration::from_secs(1);
+        c.tick();
+        fake.wait_requests(3);
+
+        // 2-minute membership check returning 200 (cobalt-systems removed) triggers immediate /user/repos refresh.
+        fake.push(Ok(gh_resp(200, Some(ETAG_M2), ORGS_ONE, 4996, reset)))
+            .push(Ok(gh_resp(200, Some(ETAG_L2), USER_REPOS_SHRUNK, 4995, reset)));
+        c.next_github_memberships = Instant::now() - Duration::from_secs(1);
+        c.tick();
+
+        let started = ev_rx.recv_timeout(Duration::from_secs(5)).expect("GhListStarted");
+        assert!(matches!(started, Event::GhListStarted));
+        c.handle(started);
+
+        let done = ev_rx.recv_timeout(Duration::from_secs(5)).expect("GhListDone");
+        assert!(matches!(done, Event::GhListDone { .. }));
+        c.handle(done);
+
+        let reqs = fake.requests();
+        assert_eq!(reqs.len(), 5, "unexpected requests: {reqs:?}");
+        assert_eq!(reqs[2], ("https://api.github.com/user/memberships/orgs?state=active".into(), Some(ETAG_M1.into())));
+        assert_eq!(reqs[3], ("https://api.github.com/user/memberships/orgs?state=active".into(), Some(ETAG_M1.into())));
+        assert_eq!(
+            reqs[4],
+            (
+                "https://api.github.com/user/repos?affiliation=owner,organization_member&per_page=100&page=1".into(),
+                Some(ETAG_L1.into()),
+            )
+        );
+
+        let msgs: Vec<Msg> = msg_rx.try_iter().collect();
+        let pos_start = msgs.iter().position(|m| matches!(m, Msg::Refreshing(true))).expect("Refreshing(true)");
+        let pos_list = msgs
+            .iter()
+            .position(|m| {
+                matches!(
+                    m,
+                    Msg::GitHubList(list)
+                        if list.len() == 2 && !list.iter().any(|r| r.full_name.contains("cobalt-systems"))
+                )
+            })
+            .expect("shrunk GitHubList");
+        let pos_checked = msgs
+            .iter()
+            .position(|m| matches!(m, Msg::ListChecked { at: Some(_), rate_limited_until: None }))
+            .expect("ListChecked");
+        let pos_end = msgs.iter().rposition(|m| matches!(m, Msg::Refreshing(false))).expect("Refreshing(false)");
+        assert!(pos_start < pos_list && pos_list < pos_checked && pos_checked < pos_end, "msgs: {msgs:?}");
+    }
+
+    #[test]
+    fn manual_refresh_bypasses_cache_age_scans_local_and_reports_rate_limit() {
+        use super::super::state::State;
+
+        let (_dir, file, config, _) = fixture();
+        let cache = tempfile::tempdir().unwrap();
+        let fake = TestTransport::default();
+        let reset = future_unix_secs(1800);
+
+        // Seed fresh caches (0s old).
+        fake.push(Ok(gh_resp(200, Some(ETAG_L1), USER_REPOS_SINGLE, 4999, reset)))
+            .push(Ok(gh_resp(200, Some(ETAG_M1), ORGS_TWO, 4998, reset)));
+
+        let (mut c, ev_rx, msg_rx) =
+            gh_coordinator(config.clone(), file.clone(), cache.path().to_path_buf(), &fake, || Some("gho_tok".into()));
+        c.request_github_list(false);
+        c.report_refreshing();
+        let _ = c.gh_tx.send(GhReq::Memberships { seed: true });
+        let init_done = ev_rx.recv_timeout(Duration::from_secs(5)).expect("initial list done");
+        c.handle(init_done);
+        fake.wait_requests(2);
+        msg_rx.try_iter().for_each(drop);
+
+        // Immediately send Cmd::Refresh at age 0s: sends If-None-Match, runs discover(), emits Refreshing + ListChecked.
+        fake.push(Ok(gh_resp(304, None, "", 4997, reset))).push(Ok(gh_resp(304, None, "", 4996, reset)));
+        c.handle(Event::Cmd(Cmd::Refresh));
+        assert_eq!(msg_rx.try_recv().ok(), Some(Msg::Refreshing(true)));
+
+        let mut saw_discovered = false;
+        let mut saw_list_done = false;
+        while !(saw_discovered && saw_list_done) {
+            let ev = ev_rx.recv_timeout(Duration::from_secs(5)).expect("refresh event");
+            match ev {
+                Event::Discovered(_) => saw_discovered = true,
+                Event::GhListDone { .. } => saw_list_done = true,
+                _ => {}
+            }
+            c.handle(ev);
+        }
+
+        let reqs = fake.requests();
+        assert_eq!(reqs.len(), 4);
+        assert_eq!(reqs[2], ("https://api.github.com/user/memberships/orgs?state=active".into(), Some(ETAG_M1.into())));
+        assert_eq!(
+            reqs[3],
+            (
+                "https://api.github.com/user/repos?affiliation=owner,organization_member&per_page=100&page=1".into(),
+                Some(ETAG_L1.into()),
+            )
+        );
+        let msgs: Vec<Msg> = msg_rx.try_iter().collect();
+        assert!(msgs.iter().any(|m| matches!(m, Msg::Discovered(d) if d.repos.len() == 3)));
+        assert!(msgs.iter().any(|m| matches!(m, Msg::ListChecked { at: Some(_), rate_limited_until: None })));
+        assert_eq!(msgs.last(), Some(&Msg::Refreshing(false)));
+
+        // Under a 403 rate limit, manual Refresh reports rate_limited_until.
+        let limit_reset = future_unix_secs(2400);
+        fake.push(Ok(gh_resp(304, None, "", 4995, limit_reset)))
+            .push(Ok(gh_resp(403, None, RATE_LIMITED_403, 0, limit_reset)));
+        c.handle(Event::Cmd(Cmd::Refresh));
+        let mut saw_discovered = false;
+        let mut saw_list_done = false;
+        while !(saw_discovered && saw_list_done) {
+            let ev = ev_rx.recv_timeout(Duration::from_secs(5)).expect("rate-limited refresh event");
+            match ev {
+                Event::Discovered(_) => saw_discovered = true,
+                Event::GhListDone { .. } => saw_list_done = true,
+                _ => {}
+            }
+            c.handle(ev);
+        }
+        let mut state = State::new();
+        let rate_msgs: Vec<Msg> = msg_rx.try_iter().collect();
+        assert!(rate_msgs.iter().any(|m| {
+            matches!(
+                m,
+                Msg::ListChecked { rate_limited_until: Some(t), .. }
+                    if *t == SystemTime::UNIX_EPOCH + Duration::from_secs(limit_reset)
+            )
+        }));
+        for m in rate_msgs {
+            state.apply(m);
+        }
+        assert!(!state.refreshing);
+        assert_eq!(
+            state.rate_limit_reset_at(SystemTime::now()),
+            Some(SystemTime::UNIX_EPOCH + Duration::from_secs(limit_reset)),
+        );
+
+        // Signed-out Refresh performs local discovery and sets checked_at with zero network requests.
+        let anon_cache = tempfile::tempdir().unwrap();
+        let anon_fake = TestTransport::default();
+        let (mut c_anon, ev_rx_anon, msg_rx_anon) =
+            gh_coordinator(config, file, anon_cache.path().to_path_buf(), &anon_fake, || None);
+        c_anon.handle(Event::Cmd(Cmd::Refresh));
+        let mut saw_discovered = false;
+        let mut saw_list_done = false;
+        while !(saw_discovered && saw_list_done) {
+            let ev = ev_rx_anon.recv_timeout(Duration::from_secs(5)).expect("anon refresh event");
+            match ev {
+                Event::Discovered(_) => saw_discovered = true,
+                Event::GhListDone { .. } => saw_list_done = true,
+                _ => {}
+            }
+            c_anon.handle(ev);
+        }
+        assert!(anon_fake.requests().is_empty());
+        let anon_msgs: Vec<Msg> = msg_rx_anon.try_iter().collect();
+        assert!(anon_msgs.iter().any(|m| matches!(m, Msg::Refreshing(true))));
+        assert!(anon_msgs.iter().any(|m| matches!(m, Msg::ListChecked { at: Some(_), rate_limited_until: None })));
+        assert_eq!(anon_msgs.last(), Some(&Msg::Refreshing(false)));
+    }
+
+    #[test]
+    fn deleted_local_repo_disappears_at_full_rescan_without_touching_organize() {
+        use std::process::Command;
+
+        use super::super::index::Index;
+        use super::super::organize::{self, Folder, Organize};
+        use super::super::state::State;
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(dir.path()).unwrap();
+        let alpha = root.join("alpha");
+        let beta = root.join("beta");
+        std::fs::create_dir_all(&alpha).unwrap();
+
+        let run_git = |cwd: &Path, args: &[&str]| {
+            let status = Command::new("git")
+                .current_dir(cwd)
+                .args(["-c", "user.name=Test", "-c", "user.email=test-local"])
+                .args(args)
+                .status()
+                .expect("git command");
+            assert!(status.success(), "git {args:?} failed in {}", cwd.display());
+        };
+        run_git(&alpha, &["init", "-q", "-b", "main"]);
+        std::fs::write(alpha.join("README.md"), "alpha\n").unwrap();
+        run_git(&alpha, &["add", "README.md"]);
+        run_git(&alpha, &["commit", "-q", "-m", "initial"]);
+
+        // Clone alpha -> beta so both repos share a root commit and produce a CopyDiff.
+        let status = Command::new("git")
+            .args(["clone", "-q", alpha.to_str().unwrap(), beta.to_str().unwrap()])
+            .status()
+            .expect("git clone");
+        assert!(status.success());
+
+        let config_file = root.join("config.toml");
+        std::fs::write(&config_file, format!("[[root]]\npath = {:?}\ncategory = 'Test'\n", root.to_str().unwrap()))
+            .unwrap();
+        let (config, err) = config::load(&config_file);
+        assert_eq!(err, None);
+
+        let organize_file = root.join("organize.toml");
+        let mut org = Organize::default();
+        org.folders.push(Folder {
+            name: "Tracked".into(),
+            repos: vec![paths::tilde(&alpha), paths::tilde(&beta)],
+            ..Folder::default()
+        });
+        organize::save(&organize_file, &org).unwrap();
+        let org_bytes_before = std::fs::read(&organize_file).unwrap();
+
+        let (ev_tx, ev_rx) = mpsc::channel();
+        let (msg_tx, msg_rx) = mpsc::channel();
+        let (gh_tx, _gh_rx) = mpsc::channel();
+        let mut c = Coordinator::with_queues(
+            ev_tx,
+            Out { tx: msg_tx, notify: Arc::new(|| {}) },
+            config_file,
+            Queue::new(),
+            Queue::new(),
+            gh_tx,
+        );
+        c.config = config.clone();
+
+        let mut state = State::new();
+        state.apply(Msg::Config(Box::new(config), None));
+
+        // Initial discovery, reads, and copy comparison.
+        c.discover();
+        let ev = ev_rx.recv_timeout(Duration::from_secs(5)).expect("initial discover");
+        c.handle(ev);
+        for p in [&alpha, &beta] {
+            let stats = git::read(p);
+            c.handle(Event::Read(p.clone(), Box::new(stats)));
+        }
+        c.compare_copies();
+        let copies_ev = ev_rx.recv_timeout(Duration::from_secs(5)).expect("initial copies");
+        c.handle(copies_ev);
+
+        for m in msg_rx.try_iter() {
+            state.apply(m);
+        }
+        state.settle();
+        let index_before = Index::build(&state.repos, &org, SystemTime::UNIX_EPOCH);
+        assert_eq!(c.found.len(), 2);
+        assert_eq!(state.repos.len(), 2);
+        assert_eq!(state.copies.len(), 1);
+        assert_eq!(index_before.folder_count(&[0]), 2);
+
+        // Queue pending work for beta to confirm full rescan prunes stale queues as well.
+        c.reads.push(beta.clone(), ());
+        c.checks.push(beta.clone(), ("origin".into(), "refs/heads/main".into()));
+
+        // Delete beta from disk and trigger the 10-minute next_discover tick.
+        std::fs::remove_dir_all(&beta).unwrap();
+        c.next_discover = Instant::now() - Duration::from_secs(1);
+        c.tick();
+
+        let rescan_ev = ev_rx.recv_timeout(Duration::from_secs(5)).expect("10-min rescan");
+        assert!(matches!(rescan_ev, Event::Discovered(_)));
+        c.handle(rescan_ev);
+
+        for m in msg_rx.try_iter() {
+            state.apply(m);
+        }
+        state.settle();
+        let index_after = Index::build(&state.repos, &org, SystemTime::UNIX_EPOCH);
+
+        assert_eq!(c.found.len(), 1);
+        assert_eq!(c.found[0].path, alpha);
+        assert!(!c.stats.contains_key(&beta));
+        assert!(!c.ls.contains_key(&beta));
+        assert!(!c.last_check.contains_key(&beta));
+        assert!(c.copies.is_empty());
+        assert!(c.copy_results.is_empty());
+        assert!(!c.reads.state.lock().unwrap().queued.contains(&beta));
+        assert!(!c.checks.state.lock().unwrap().queued.contains(&beta));
+
+        assert_eq!(state.repos.len(), 1);
+        assert_eq!(state.repos[0].found.path, alpha);
+        assert!(state.copies.is_empty());
+        assert_eq!(index_after.folder_count(&[0]), 1);
+        assert_eq!(std::fs::read(&organize_file).unwrap(), org_bytes_before);
     }
 }

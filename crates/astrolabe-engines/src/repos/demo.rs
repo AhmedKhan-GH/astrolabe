@@ -442,6 +442,7 @@ pub fn demo_data_at(now: SystemTime) -> DemoData {
         listed_repo("cobalt-systems", "kestrel-proto", true, "internal", "trunk", Some(ago(11 * DAY))),
         listed_repo("example-org", "astrolabe-spec", false, "public", "main", Some(ago(48 * DAY))),
     ]));
+    state.apply(Msg::ListChecked { at: Some(ago(35)), rate_limited_until: None });
     state.settle();
 
     let mut organize = Organize::default();
@@ -564,6 +565,9 @@ mod tests {
         assert_eq!(a.index.auto_counts.get("location:local-only"), Some(&2));
         assert_eq!(a.index.auto_counts.get("location:both"), Some(&7));
         assert!(a.state.discovered);
+        assert!(!a.state.refreshing);
+        assert_eq!(a.state.checked_at, Some(a.now - Duration::from_secs(35)));
+        assert_eq!(a.state.rate_limit_reset_at(a.now), None);
         assert_eq!(a.state.unreadable().len(), 1);
         assert_eq!(a.state.groups.len(), 1);
         assert_eq!(a.state.groups[0].len(), 2);

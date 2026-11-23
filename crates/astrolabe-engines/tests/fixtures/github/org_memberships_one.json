@@ -1,0 +1,11 @@
+[
+  {
+    "url": "https://api.github.com/user/memberships/orgs/northstar-labs",
+    "state": "active",
+    "role": "member",
+    "organization": {
+      "login": "northstar-labs",
+      "id": 7001
+    }
+  }
+]

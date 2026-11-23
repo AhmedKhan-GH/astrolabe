@@ -283,4 +283,23 @@ mod tests {
         assert!(!index.errors.contains_key(&vec![0]));
         assert_eq!(index.folder(&[7]), None);
     }
+
+    #[test]
+    fn folder_counts_update_when_repos_vanish_or_lose_org_metadata_without_touching_organize() {
+        let (mut repos, org) = sample();
+        let org_before = org.clone();
+        let before = Index::build(&repos, &org, SystemTime::UNIX_EPOCH);
+        assert_eq!(before.folder_count(&[0]), 3);
+        assert_eq!(before.folder_count(&[0, 0]), 1);
+        assert_eq!(before.auto_counts.get("private"), Some(&2));
+
+        // Drop gamma (vanished local repo) and clear private relation on alpha (org removed).
+        repos.pop();
+        repos[0].relation = Relation::GitHub;
+        let after = Index::build(&repos, &org, SystemTime::UNIX_EPOCH);
+        assert_eq!(after.folder_count(&[0]), 2);
+        assert_eq!(after.folder_count(&[0, 0]), 0);
+        assert_eq!(after.auto_counts.get("private"), None);
+        assert_eq!(org, org_before);
+    }
 }
