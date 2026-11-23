@@ -1,6 +1,7 @@
 //! Agents panel: live provider quota/balance table, local Ollama inventory and
 //! memory sparkline, status bar telemetry, and Keychain API key Settings modal.
 
+mod accounts;
 mod limits;
 mod ollama;
 
@@ -10,13 +11,13 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::Duration;
 
 use astrolabe_engines::agents::{
-    self, Cmd, Config, Engine, Provider, Shared, Status, UsageLevel, keychain, limits::xiaomi, paths,
+    self, AccountState, Cmd, Config, Engine, Provider, Shared, Status, UsageLevel, keychain, limits::xiaomi, paths,
 };
 use astrolabe_kit::{
-    IconKind, Pane, SidebarItem, SidebarSection, StatusTone, color, font_size, primary_button, split_vertical,
-    status_indicator, status_item, status_chip, theme,
+    IconKind, Pane, SidebarItem, SidebarSection, StatusTone, color, font_size, primary_button, split_horizontal,
+    split_vertical, status_chip, status_indicator, status_item, theme,
 };
-use egui::{Align, Color32, CursorIcon, Rect, Ui, Vec2, pos2, vec2};
+use egui::{Align, Color32, CursorIcon, Key as K, KeyboardShortcut, Modifiers, Rect, Ui, Vec2, pos2, vec2};
 
 use crate::icons;
 use crate::widgets;
@@ -30,6 +31,7 @@ pub(crate) const MIN_ROW_H: f32 = 30.0;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AgentsPane {
     Limits,
+    Accounts,
     Ollama,
 }
 
@@ -41,12 +43,14 @@ pub enum Click {
     SaveKey,
     ForgetKey,
     FocusPane(AgentsPane),
+    SignIn(Provider),
 }
 
 pub struct AgentsPanel {
     pub(crate) engine: Engine,
     pub(crate) shared: Shared,
     pub(crate) demo: bool,
+    pub(crate) demo_sign_ins: Vec<Provider>,
     pub(crate) fixed_now: Option<f64>,
     pub(crate) focused_pane: AgentsPane,
     pub(crate) settings_open: bool,
@@ -87,6 +91,7 @@ impl AgentsPanel {
             shared: engine.snapshot(),
             engine,
             demo,
+            demo_sign_ins: Vec::new(),
             fixed_now,
             focused_pane: AgentsPane::Limits,
             settings_open: false,
@@ -162,6 +167,29 @@ impl AgentsPanel {
                 Click::FocusPane(pane) => {
                     self.focused_pane = pane;
                 }
+                Click::SignIn(provider) => {
+                    if self.demo {
+                        self.demo_sign_ins.push(provider);
+                    } else {
+                        self.engine.send(Cmd::SignIn(provider));
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn keyboard(&mut self, ctx: &egui::Context, clicks: &mut Vec<Click>) {
+        if self.settings_open {
+            return;
+        }
+        let shortcut = |m: Modifiers, k: K| ctx.input_mut(|i| i.consume_shortcut(&KeyboardShortcut::new(m, k)));
+        for (key, pane) in [
+            (K::Num1, AgentsPane::Limits),
+            (K::Num2, AgentsPane::Accounts),
+            (K::Num3, AgentsPane::Ollama),
+        ] {
+            if shortcut(Modifiers::COMMAND, key) {
+                clicks.push(Click::FocusPane(pane));
             }
         }
     }
@@ -169,6 +197,8 @@ impl AgentsPanel {
     /// Extra sidebar sections shown below `Workspace` when Agents is active.
     pub fn sidebar_sections(&self) -> Vec<SidebarSection<'static>> {
         let summary = agents::summarize_limits(&self.shared.limits, self.now());
+        let signed_in_count =
+            self.shared.account_rows().iter().filter(|row| row.state == AccountState::SignedIn).count();
         vec![
             SidebarSection {
                 title: "Sections",
@@ -177,6 +207,10 @@ impl AgentsPanel {
                         .icon(IconKind::Layers)
                         .count(summary.ok)
                         .active(self.focused_pane == AgentsPane::Limits && !self.settings_open),
+                    SidebarItem::new("agents:accounts", "Accounts")
+                        .icon(IconKind::Grid)
+                        .count(signed_in_count)
+                        .active(self.focused_pane == AgentsPane::Accounts && !self.settings_open),
                     SidebarItem::new("agents:ollama", "Ollama Models")
                         .icon(IconKind::Pulse)
                         .count(self.shared.ollama.installed)
@@ -201,6 +235,10 @@ impl AgentsPanel {
                 self.focused_pane = AgentsPane::Limits;
                 self.settings_open = false;
             }
+            "agents:accounts" => {
+                self.focused_pane = AgentsPane::Accounts;
+                self.settings_open = false;
+            }
             "agents:ollama" => {
                 self.focused_pane = AgentsPane::Ollama;
                 self.settings_open = false;
@@ -222,7 +260,8 @@ impl AgentsPanel {
 
     pub fn show_workspace(&mut self, ui: &mut Ui, workspace: Rect, clicks: &mut Vec<Click>) {
         let t = self.now();
-        let (limits_rect, ollama_rect) = split_vertical(workspace, 0.715, 280.0, 224.0);
+        let (top_rect, ollama_rect) = split_vertical(workspace, 0.715, 280.0, 224.0);
+        let (limits_rect, accounts_rect) = split_horizontal(top_rect, 0.61, 460.0, 390.0);
 
         let list = self.shared.limit_list();
         let read = list.iter().filter(|l| l.status == Status::Ok).count();
@@ -238,13 +277,27 @@ impl AgentsPanel {
             clicks.push(Click::FocusPane(AgentsPane::Limits));
         }
 
+        let signed_in = self.shared.account_rows().iter().filter(|row| row.state == AccountState::SignedIn).count();
+        let accounts_meta = format!("{signed_in} SIGNED IN");
+        let accounts_resp = Pane::new("agents_accounts", "Accounts", self.focused_pane == AgentsPane::Accounts)
+            .meta(&accounts_meta)
+            .shortcut("⌘2")
+            .left_rule(true)
+            .padding(0.0)
+            .show(ui, accounts_rect, |ui| {
+                self.accounts_body(ui, t, clicks);
+            });
+        if accounts_resp.header.clicked() {
+            clicks.push(Click::FocusPane(AgentsPane::Accounts));
+        }
+
         let ollama_meta = if self.shared.ollama.status == Status::Ok {
             format!("{} MODELS · {} LOADED", self.shared.ollama.installed, self.shared.ollama.loaded.len())
         } else {
             String::new()
         };
         let mut ollama_pane = Pane::new("agents_ollama", "Ollama", self.focused_pane == AgentsPane::Ollama)
-            .shortcut("⌘2")
+            .shortcut("⌘3")
             .top_rule(true)
             .padding(0.0);
         if !ollama_meta.is_empty() {

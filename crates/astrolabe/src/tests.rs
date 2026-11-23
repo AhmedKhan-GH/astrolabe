@@ -14,7 +14,7 @@ use egui::{Key as K, vec2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 
-use crate::agents_panel::AgentsPanel;
+use crate::agents_panel::{AgentsPane, AgentsPanel};
 use crate::app::{AstrolabeApp, LaunchOptions, Panel, write_bundle_icon};
 use crate::repos_panel::{self, Files, ReposPanel};
 
@@ -322,6 +322,93 @@ fn agents_demo_limits_balances_ollama_and_settings_modal() {
     h.get_by_label("Close").click();
     h.run_steps(2);
     assert!(!h.state().agents.settings_open);
+}
+
+#[test]
+fn agents_accounts_states_sidebar_and_sign_in_button() {
+    let mut h = demo_harness(Panel::Agents);
+    h.run_steps(3);
+
+    // All four account states render in demo mode.
+    h.get_by_label("Claude account: Signed In");
+    h.get_by_label("Grok account: Sign In Needed");
+    h.get_by_label("Meta / Muse account: Not Installed");
+    h.get_by_label("Qwen account: Unknown");
+
+    // Clicking an enabled Sign In button in demo mode records Provider without opening OS windows.
+    h.get_by_label("Sign In Grok").click();
+    h.run_steps(2);
+    assert_eq!(h.state().agents.demo_sign_ins, vec![Provider::Grok]);
+
+    // Disabled Sign In buttons (API-key-only DeepSeek or uninstalled CLI) do not fire.
+    h.get_by_label("Sign In DeepSeek").click();
+    h.get_by_label("Sign In Meta / Muse").click();
+    h.run_steps(2);
+    assert_eq!(h.state().agents.demo_sign_ins, vec![Provider::Grok]);
+
+    // Clicking "Accounts" in the sidebar focuses the Accounts pane.
+    let accounts_sidebar = h
+        .query_all_by_label("Accounts")
+        .find(|n| n.rect().max.x < 300.0)
+        .expect("Accounts sidebar item");
+    accounts_sidebar.click();
+    h.run_steps(2);
+    assert_eq!(h.state().agents.focused_pane, AgentsPane::Accounts);
+
+    // Command shortcuts ⌘1 / ⌘2 / ⌘3 focus Limits / Accounts / Ollama panes.
+    h.key_press_modifiers(egui::Modifiers::COMMAND, K::Num3);
+    h.run_steps(2);
+    assert_eq!(h.state().agents.focused_pane, AgentsPane::Ollama);
+
+    h.key_press_modifiers(egui::Modifiers::COMMAND, K::Num2);
+    h.run_steps(2);
+    assert_eq!(h.state().agents.focused_pane, AgentsPane::Accounts);
+
+    h.key_press_modifiers(egui::Modifiers::COMMAND, K::Num1);
+    h.run_steps(2);
+    assert_eq!(h.state().agents.focused_pane, AgentsPane::Limits);
+}
+
+#[test]
+fn agents_three_pane_layout_fits_without_overlap_at_1440_and_2560() {
+    for (w, h_px) in [(1440.0, 900.0), (2560.0, 1440.0)] {
+        let mut h = Harness::builder()
+            .with_size(vec2(w, h_px))
+            .with_pixels_per_point(1.0)
+            .build_eframe(|cc| AstrolabeApp::new(cc, LaunchOptions::demo(Panel::Agents)));
+        h.run_steps(3);
+
+        let limits_header = h
+            .query_all_by_label("Account Limits")
+            .find(|n| n.rect().min.x > 180.0)
+            .expect("Account Limits pane header")
+            .rect();
+        let accounts_header = h
+            .query_all_by_label("Accounts")
+            .find(|n| n.rect().min.x > 180.0)
+            .expect("Accounts pane header")
+            .rect();
+        let ollama_header = h.get_by_label("Ollama").rect();
+
+        // Limits (top-left) and Accounts (top-right) sit side-by-side above Ollama (bottom).
+        assert!(limits_header.max.x <= accounts_header.min.x + 1.0, "{w}x{h_px}: limits overlaps accounts");
+        assert!(limits_header.max.y < ollama_header.min.y, "{w}x{h_px}: limits overlaps ollama");
+        assert!(accounts_header.max.y < ollama_header.min.y, "{w}x{h_px}: accounts overlaps ollama");
+
+        // All 13 account rows and Sign In buttons fit cleanly inside the Accounts pane above Ollama.
+        let mut prev_bottom = accounts_header.max.y;
+        for row in h.state().agents.shared.account_rows() {
+            let row_label = format!("{} account: {}", row.provider.name(), row.state.label());
+            let row_rect = h.get_by_label(&row_label).rect();
+            let btn_rect = h.get_by_label(&format!("Sign In {}", row.provider.name())).rect();
+            assert!(row_rect.min.y >= prev_bottom - 1.0, "{w}x{h_px}: row overlap on {row_label}");
+            assert!(row_rect.max.y <= ollama_header.min.y + 1.0, "{w}x{h_px}: {row_label} clips past Ollama");
+            assert!(btn_rect.min.x >= accounts_header.min.x, "{w}x{h_px}: button clips left on {row_label}");
+            assert!(btn_rect.max.x <= accounts_header.max.x + 1.0, "{w}x{h_px}: button clips right on {row_label}");
+            assert!(btn_rect.min.y >= row_rect.min.y && btn_rect.max.y <= row_rect.max.y);
+            prev_bottom = row_rect.max.y;
+        }
+    }
 }
 
 #[test]

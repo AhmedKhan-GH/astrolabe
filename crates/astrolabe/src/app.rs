@@ -127,9 +127,15 @@ impl eframe::App for AstrolabeApp {
         let mut agent_clicks: Vec<agents_panel::Click> = Vec::new();
         let mut next_panel = None;
 
-        if self.active_panel == Panel::Repos {
-            let ctx = ui.ctx().clone();
-            self.repos.keyboard(&ctx, &mut repo_clicks);
+        match self.active_panel {
+            Panel::Repos => {
+                let ctx = ui.ctx().clone();
+                self.repos.keyboard(&ctx, &mut repo_clicks);
+            }
+            Panel::Agents => {
+                let ctx = ui.ctx().clone();
+                self.agents.keyboard(&ctx, &mut agent_clicks);
+            }
         }
 
         let full = ui.max_rect();

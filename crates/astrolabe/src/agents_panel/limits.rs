@@ -4,9 +4,17 @@ use astrolabe_engines::agents::{self, Limit, limits};
 use astrolabe_kit::{color, draw, font_size, metric, theme};
 use egui::{Align, Color32, Rect, ScrollArea, Sense, Ui, pos2, vec2};
 
-use super::{AgentsPanel, Col, PAD, col_rect, level_color, line_y, row_height, table_row};
+use super::{AgentsPanel, Col, LINE_H, PAD, level_color, line_y, row_height, table_row};
 
-const COLS: [Col; 3] = [Col(0.26, "Window"), Col(0.49, "Usage / Balance"), Col(0.74, "Resets")];
+const COLS: [Col; 3] = [Col(0.215, "Window"), Col(0.545, "Usage / Balance"), Col(0.721, "Resets")];
+const COL_GAP: f32 = 8.0;
+
+fn limits_col_rect(rect: Rect, i: usize, y: f32) -> Rect {
+    let w = rect.width();
+    let left = rect.left() + COLS[i].0 * w + COL_GAP;
+    let right = COLS.get(i + 1).map_or(rect.right() - PAD, |c| rect.left() + c.0 * w);
+    Rect::from_min_max(pos2(left, y - LINE_H * 0.5), pos2(right.max(left + 1.0), y + LINE_H * 0.5))
+}
 
 impl AgentsPanel {
     pub(super) fn limits_body(&self, ui: &mut Ui, t: f64) {
@@ -23,7 +31,7 @@ impl AgentsPanel {
         );
         theme::paint_job(p, prov_rect, theme::label_job("Provider", color::SECONDARY), Align::Min, true);
         for (i, col) in COLS.iter().enumerate() {
-            theme::paint_job(p, col_rect(head, &COLS, i, head.center().y), theme::label_job(col.1, color::SECONDARY), Align::Min, true);
+            theme::paint_job(p, limits_col_rect(head, i, head.center().y), theme::label_job(col.1, color::SECONDARY), Align::Min, true);
         }
 
         // Scrollable provider rows.
@@ -52,16 +60,16 @@ impl AgentsPanel {
             let y = line_y(rect, i, lines);
             theme::paint_job(
                 &p,
-                col_rect(rect, &COLS, 0, y),
+                limits_col_rect(rect, 0, y),
                 theme::sans_job(&w.name, font_size::MONO_SMALL, color::SECONDARY, false),
                 Align::Min,
                 true,
             );
             let used = limits::used_now(w, t);
             let c = if limits::is_tool_window(w) { color::SECONDARY } else { level_color(used) };
-            usage_bar(ui, col_rect(rect, &COLS, 1, y), used, c, &format!("{} · {} usage", l.provider.name(), w.name));
+            usage_bar(ui, limits_col_rect(rect, 1, y), used, c, &format!("{} · {} usage", l.provider.name(), w.name));
 
-            let resets = col_rect(rect, &COLS, 2, y);
+            let resets = limits_col_rect(rect, 2, y);
             match w.resets_at {
                 Some(at) if at > t => {
                     let wd = theme::paint_job(
@@ -71,7 +79,7 @@ impl AgentsPanel {
                         Align::Min,
                         false,
                     );
-                    let rest = Rect::from_min_max(pos2(resets.left() + wd + 10.0, resets.top()), resets.max);
+                    let rest = Rect::from_min_max(pos2(resets.left() + wd + 6.0, resets.top()), resets.max);
                     if rest.width() > 24.0 {
                         theme::paint_job(
                             &p,
@@ -101,13 +109,13 @@ impl AgentsPanel {
             let y = line_y(rect, l.windows.len() + i, lines);
             theme::paint_job(
                 &p,
-                col_rect(rect, &COLS, 0, y),
+                limits_col_rect(rect, 0, y),
                 theme::sans_job("Available Credit", font_size::MONO_SMALL, color::SECONDARY, false),
                 Align::Min,
                 true,
             );
             let value = format!("{} {:.2}", balance.currency, balance.available);
-            let value_rect = col_rect(rect, &COLS, 1, y);
+            let value_rect = limits_col_rect(rect, 1, y);
             let resp = ui.interact(value_rect, ui.scope_id().with(("balance", l.provider, i)), Sense::hover());
             resp.widget_info(|| {
                 egui::WidgetInfo::labeled(egui::Role::Label, true, format!("{} balance: {value}", l.provider.name()))
@@ -117,7 +125,7 @@ impl AgentsPanel {
             theme::paint_job(&p, value_rect, theme::mono_job(&value, font_size::MONO, c), Align::Min, true);
             theme::paint_job(
                 &p,
-                col_rect(rect, &COLS, 2, y),
+                limits_col_rect(rect, 2, y),
                 theme::mono_job("—", font_size::MONO_SMALL, color::FAINT),
                 Align::Min,
                 false,
@@ -142,7 +150,7 @@ fn usage_bar(ui: &mut Ui, rect: Rect, used: f64, c: Color32, label: &str) {
     let track_h = 6.0;
     let track = Rect::from_min_max(
         pos2(rect.left().floor(), (rect.center().y - track_h * 0.5).floor()),
-        pos2((rect.right() - 48.0).max(rect.left() + 8.0).floor(), (rect.center().y + track_h * 0.5).floor()),
+        pos2((rect.right() - 40.0).max(rect.left() + 8.0).floor(), (rect.center().y + track_h * 0.5).floor()),
     );
     p.rect_filled(track, 0.0, color::RULE_FAINT);
     if used > 0.0 {
