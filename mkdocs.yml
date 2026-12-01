@@ -35,6 +35,7 @@ plugins:
       roadmap: roadmap/
       icon: assets/brand/astrolabe-icon-minerals.svg
       accent: "#4a5bac"
+      product_font: astrolabe
 markdown_extensions:
   - admonition
   - attr_list

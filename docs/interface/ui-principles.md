@@ -18,11 +18,11 @@ Layout hierarchy inside one Astrolabe desktop window.
 
 ## Tokens
 
-Astrolabe uses a warm mineral dark palette with square corners, 1 px structural rules, and zero drop shadows. `Sternbild Display` is reserved only for the name `Astrolabe`. Headings, controls, and body copy use `IBM Plex Sans Condensed`, and paths, metrics, and code use `Source Code Pro`.
+Astrolabe uses a warm mineral dark palette with square corners, 1 px structural rules, and zero drop shadows. `Astrolabe Display` is reserved only for the name `Astrolabe`. Headings, controls, and body copy use `IBM Plex Sans Condensed`, and paths, metrics, and code use `Source Code Pro`.
 
 | Token Group | Role | Specification |
 |---|---|---|
-| Wordmark `Astrolabe` | Brand name only | `Sternbild Display`, never used for headings or controls |
+| Wordmark `Astrolabe` | Brand name only | `Astrolabe Display`, never used for headings or controls |
 | UI Typography | Headings, controls, body copy | `IBM Plex Sans Condensed` |
 | Monospace Typography | Paths, metrics, identifiers, code | `Source Code Pro` with tabular figures |
 | Mineral Surfaces | Recessed, ground, plate, hover | `#12110f`, `#181715`, `#201f1c`, `#2a2925` |
