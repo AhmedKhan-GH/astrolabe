@@ -179,7 +179,7 @@ pub enum Click {
     Group(Grouping),
     Density(Density),
     Filter(String),
-    Rescan,
+    Refresh,
     RemoveRepo(PathBuf),
     Remotes,
     Fold(String),
@@ -565,7 +565,7 @@ impl ReposPanel {
         let mut text = self.view.filter.clone();
         let has_save = self.filter_error.is_none() && !self.view.filter.trim().is_empty();
         let right_controls_w = widgets::key_button_width(ui, "⇧⌘R", "Remotes")
-            + widgets::key_button_width(ui, "⌘R", "Rescan")
+            + widgets::key_button_width(ui, "⌘R", "Refresh")
             + widgets::key_button_width(ui, "⇧⌘M", "Manage")
             + widgets::key_button_width(ui, "⌘,", "Watched Folders")
             + astrolabe_kit::sternbild_tokens::space::S2 * 4.0
@@ -614,8 +614,8 @@ impl ReposPanel {
         if key_button(ui, "⇧⌘R", "Remotes", true, None).on_hover_text("Check remotes · ⇧⌘R").clicked() {
             clicks.push(Click::Remotes);
         }
-        if key_button(ui, "⌘R", "Rescan", true, None).on_hover_text("Rescan roots · ⌘R").clicked() {
-            clicks.push(Click::Rescan);
+        if key_button(ui, "⌘R", "Refresh", true, None).on_hover_text("Refresh repositories · ⌘R").clicked() {
+            clicks.push(Click::Refresh);
         }
         let manage_resp = if manage_open {
             widgets::toggle_button(ui, "Manage", true)
@@ -745,10 +745,7 @@ impl ReposPanel {
         }
     }
 
-    fn hover_status(&self, ui: &mut Ui, text: &str, c: Color32, hover: &str) {
-        let sep_w = metric::GAP;
-        let (sr, _) = ui.allocate_exact_size(vec2(sep_w, metric::STATUS_BAR - 2.0), Sense::hover());
-        theme::paint_job(ui.painter(), sr, theme::mono_job("·", font_size::MONO_SMALL, color::FAINT), Align::Center, false);
+    fn status_hover_item(ui: &mut Ui, text: &str, c: Color32, hover: &str) {
         let job = theme::mono_job(text, font_size::MONO_SMALL, c);
         let w = theme::job_width(ui, job.clone()).ceil();
         let (r, resp) = ui.allocate_exact_size(vec2(w, metric::STATUS_BAR - 2.0), Sense::hover());
@@ -757,8 +754,19 @@ impl ReposPanel {
         resp.on_hover_text(hover);
     }
 
+    fn hover_status(&self, ui: &mut Ui, text: &str, c: Color32, hover: &str) {
+        widgets::status_sep(ui);
+        Self::status_hover_item(ui, text, c, hover);
+    }
+
     pub fn status_bar_right(&self, ui: &mut Ui, clicks: &mut Vec<Click>) {
         let s = &self.state;
+        let now = self.now();
+        let rate_reset = s.rate_limit_reset_at(now);
+        let has_rate = rate_reset.is_some() || (s.rate.remaining.is_some() && s.rate.limit.is_some());
+        let has_after_watch = s.refreshing || s.checked_at.is_some() || s.last_check.is_some();
+        let has_more = has_rate || s.watching.is_some() || has_after_watch;
+
         // Right-to-left layout: first added appears rightmost.
         let hover = if let Some(files) = &self.files {
             format!("{}\n{}", paths::tilde(&paths::config_file()), paths::tilde(&files.organize))
@@ -768,27 +776,31 @@ impl ReposPanel {
         if widgets::mono_link(ui, "Settings").on_hover_text(hover).clicked() {
             clicks.push(Click::Settings);
         }
-        let has_more =
-            (s.rate.remaining.is_some() && s.rate.limit.is_some()) || s.watching.is_some() || s.last_check.is_some();
         if has_more {
             widgets::status_sep(ui);
         }
-        if let (Some(rem), Some(lim)) = (s.rate.remaining, s.rate.limit) {
+        if let Some(reset) = rate_reset {
+            status_item(ui, &format!("RATE LIMITED UNTIL {}", view::clock_time(reset, now)), color::WARN);
+        } else if let (Some(rem), Some(lim)) = (s.rate.remaining, s.rate.limit) {
             status_item(ui, &format!("GITHUB {rem}/{lim}"), color::SECONDARY);
         }
         match &s.watching {
             Some(Ok(())) => status_item(ui, "WATCHING", color::OK),
             Some(Err(e)) => {
-                if s.rate.remaining.is_some() && s.rate.limit.is_some() {
+                if has_rate {
                     widgets::status_sep(ui);
                 }
-                let job = theme::mono_job("NOT WATCHING", font_size::MONO_SMALL, color::WARN);
-                let w = theme::job_width(ui, job.clone()).ceil();
-                let (r, resp) = ui.allocate_exact_size(vec2(w, metric::STATUS_BAR - 2.0), Sense::hover());
-                theme::paint_job(ui.painter(), r, job, Align::Min, false);
-                resp.on_hover_text(e);
+                Self::status_hover_item(ui, "NOT WATCHING", color::WARN, e);
+                if !has_rate && has_after_watch {
+                    widgets::status_sep(ui);
+                }
             }
             None => {}
+        }
+        if s.refreshing {
+            status_item(ui, "CHECKING", color::INFO);
+        } else if let Some(t) = s.checked_at {
+            status_item(ui, &format!("CHECKED {}", view::clock_time(t, now)), color::SECONDARY);
         }
         if let Some(t) = s.last_check {
             status_item(ui, &format!("REMOTES CHECKED {}", self.ago(t).to_ascii_uppercase()), color::FAINT);
@@ -907,7 +919,15 @@ impl ReposPanel {
                 }
                 self.view.filter = text;
             }
-            Click::Rescan => self.engine.send(Cmd::Rescan),
+            Click::Refresh => {
+                if self.demo {
+                    self.state.refreshing = false;
+                    self.state.checked_at = Some(self.now());
+                } else {
+                    self.state.refreshing = true;
+                    self.engine.send(Cmd::Refresh);
+                }
+            }
             Click::RemoveRepo(id) => {
                 if self.state.repo(&id).is_some_and(|repo| repo.error().is_some()) {
                     self.engine.send(Cmd::RemoveRepo(id));
@@ -1349,7 +1369,7 @@ impl ReposPanel {
             clicks.push(Click::Remotes);
         }
         if shortcut(Modifiers::COMMAND, K::R) {
-            clicks.push(Click::Rescan);
+            clicks.push(Click::Refresh);
         }
         if shortcut(Modifiers::COMMAND | Modifiers::SHIFT, K::M) {
             clicks.push(Click::Manage(!self.manager.open));
