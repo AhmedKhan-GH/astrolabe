@@ -50,14 +50,14 @@ cargo test
 Check the roadmap registry and all documentation headings with `sternbild-docs`. Then build the MkDocs site in strict mode with pinned package versions.
 
 ```sh
-uvx --from "git+https://github.com/AhmedKhan-GH/organization@docs-v2.3.3#subdirectory=packages/sternbild-docs" \
+uvx --from "git+https://github.com/AhmedKhan-GH/organization@docs-v2.3.4#subdirectory=packages/sternbild-docs" \
   sternbild-docs check-roadmap --strict-titles --strict-core-scope
-uvx --from "git+https://github.com/AhmedKhan-GH/organization@docs-v2.3.3#subdirectory=packages/sternbild-docs" \
+uvx --from "git+https://github.com/AhmedKhan-GH/organization@docs-v2.3.4#subdirectory=packages/sternbild-docs" \
   sternbild-docs check-headings
 uvx --from mkdocs==1.6.1 \
   --with mkdocs-material==9.8.1 \
   --with mkdocs-awesome-nav==3.3.0 \
   --with pymdown-extensions==13.1 \
-  --with "git+https://github.com/AhmedKhan-GH/organization@docs-v2.3.3#subdirectory=packages/sternbild-docs" \
+  --with "git+https://github.com/AhmedKhan-GH/organization@docs-v2.3.4#subdirectory=packages/sternbild-docs" \
   mkdocs build --strict -d build/docs-site
 ```
