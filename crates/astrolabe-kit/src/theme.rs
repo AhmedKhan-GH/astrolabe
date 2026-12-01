@@ -15,8 +15,8 @@ use crate::tokens::{color, font_size, metric};
 
 const SCALE_KEY: &str = "astrolabe_kit_text_scale";
 
-/// Embedded `Astrolabe Display` OpenType font bytes for the application wordmark.
-pub const ASTROLABE_DISPLAY_OTF: &[u8] = include_bytes!("../assets/fonts/AstrolabeDisplay-Regular.otf");
+/// Canonical `Astrolabe Display` OpenType font bytes embedded from `sternbild-tokens`.
+pub const ASTROLABE_DISPLAY_OTF: &[u8] = sternbild_tokens::fonts::ASTROLABE_DISPLAY_OTF;
 
 /// Optional owned font bytes overriding the embedded default fonts.
 #[derive(Clone, Debug, Default)]
