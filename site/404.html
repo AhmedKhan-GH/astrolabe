@@ -48,13 +48,6 @@
   .btn-ghost:hover { background: var(--plate-hover); border-color: var(--faint); }
 
   /* Navigation */
-  nav { position: sticky; top: 0; z-index: 20; background: rgba(18, 17, 15, .86); backdrop-filter: blur(12px); border-bottom: 1px solid var(--rule-faint); }
-  nav .wrap { display: flex; align-items: center; gap: 30px; height: 64px; }
-  .brand { display: flex; align-items: center; gap: 12px; }
-  .brand img { width: 36px; height: 36px; }
-  .brand span { font: 17px/1 var(--display); letter-spacing: .22em; padding-top: 2px; }
-  nav .links { display: flex; gap: 26px; margin-left: auto; color: var(--secondary); font: 13px/1 var(--text); letter-spacing: .18em; text-transform: uppercase; }
-  nav .links a:hover { color: var(--parchment); }
 
   /* 404 layout */
   .missing { min-height: calc(100vh - 64px); display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; padding-top: 64px; padding-bottom: 64px; }
@@ -66,26 +59,19 @@
   .actions { display: flex; flex-wrap: wrap; gap: 12px; justify-content: center; }
 
   @media (max-width: 520px) {
-    nav .wrap { gap: 16px; }
-    nav .links { gap: 16px; }
-    .brand span { display: none; }
     .wrap { padding-left: 18px; padding-right: 18px; }
   }
 </style>
 <script src="https://ahmedkhan-gh.github.io/organization/shared/sternbild-bar.js"></script>
+<script src="https://ahmedkhan-gh.github.io/organization/shared/sternbild-product-header.js"></script>
 </head>
 <body>
 <sternbild-bar variant="product"><a href="https://ahmedkhan-gh.github.io/organization/">Sternbild</a></sternbild-bar>
 
-<nav>
-  <div class="wrap">
-    <a class="brand" href="/astrolabe/" aria-label="Astrolabe"><img src="https://ahmedkhan-gh.github.io/organization/assets/astrolabe-icon-minerals.svg" alt="" width="36" height="36"><span>ASTROLABE</span></a>
-    <div class="links">
-      <a href="/astrolabe/docs/">Docs</a>
-      <a href="https://github.com/AhmedKhan-GH/astrolabe">GitHub</a>
-    </div>
-  </div>
-</nav>
+<sternbild-product-header name="Astrolabe" home="/astrolabe/" icon="https://ahmedkhan-gh.github.io/organization/assets/astrolabe-icon-minerals.svg">
+  <a href="/astrolabe/docs/">Docs</a>
+  <a href="https://github.com/AhmedKhan-GH/astrolabe" data-icon="github" aria-label="Source">Source</a>
+</sternbild-product-header>
 <main class="wrap missing">
   <div class="label"><span class="eyebrow">404</span></div>
   <h2>Page Not Found</h2>

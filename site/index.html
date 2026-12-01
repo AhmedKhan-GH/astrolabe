@@ -56,14 +56,6 @@
   .btn .gh { width: 16px; height: 16px; flex: none; margin-top: -1px; }
 
   /* Navigation */
-  nav { position: sticky; top: 0; z-index: 20; background: rgba(18, 17, 15, .86); backdrop-filter: blur(12px); border-bottom: 1px solid var(--rule-faint); }
-  nav .wrap { display: flex; align-items: center; gap: 30px; height: 64px; }
-  .brand { display: flex; align-items: center; gap: 12px; }
-  .brand img { width: 36px; height: 36px; }
-  .brand span { font: 17px/1 var(--display); letter-spacing: .22em; padding-top: 2px; }
-  nav .links { display: flex; gap: 26px; margin-left: auto; color: var(--secondary); font: 13px/1 var(--text); letter-spacing: .18em; text-transform: uppercase; }
-  nav .links a:hover { color: var(--parchment); }
-  nav .links .soon { opacity: .45; cursor: not-allowed; }
 
   /* Hero */
   header.hero { position: relative; overflow: hidden; padding: 92px 0 0; text-align: center;
@@ -126,9 +118,6 @@
     .toc ol { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 28px; }
   }
   @media (max-width: 520px) {
-    nav .wrap { gap: 16px; }
-    nav .links { gap: 16px; }
-    .brand span { display: none; }
     header.hero { padding-top: 64px; }
     .hero .shot { width: min(1220px, calc(100vw - 36px)); }
     section { padding-top: 72px; }
@@ -138,21 +127,17 @@
   }
 </style>
 <script src="https://ahmedkhan-gh.github.io/organization/shared/sternbild-bar.js"></script>
+<script src="https://ahmedkhan-gh.github.io/organization/shared/sternbild-product-header.js"></script>
 </head>
 <body>
 <sternbild-bar variant="product"><a href="https://ahmedkhan-gh.github.io/organization/">Sternbild</a></sternbild-bar>
 
 
-<nav>
-  <div class="wrap">
-    <a class="brand" href="#top"><img src="https://ahmedkhan-gh.github.io/organization/assets/astrolabe-icon-minerals.svg" alt=""><span>ASTROLABE</span></a>
-    <div class="links">
-      <a href="docs/">Docs</a>
-      <a href="https://github.com/AhmedKhan-GH/astrolabe">GitHub</a>
-      <span class="soon" title="Download in preparation">Download</span>
-    </div>
-  </div>
-</nav>
+<sternbild-product-header name="Astrolabe" home="#top" icon="https://ahmedkhan-gh.github.io/organization/assets/astrolabe-icon-minerals.svg">
+  <a href="docs/">Docs</a>
+  <a href="https://github.com/AhmedKhan-GH/astrolabe" data-icon="github" aria-label="Source">Source</a>
+  <span data-style="outline" role="link" aria-disabled="true" title="Download in preparation">Download</span>
+</sternbild-product-header>
 
 <header class="hero" id="top">
   <svg class="aura aura-defs" viewBox="0 0 1600 980" aria-hidden="true">
