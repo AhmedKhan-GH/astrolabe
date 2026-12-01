@@ -15,7 +15,10 @@ use crate::tokens::{color, font_size, metric};
 
 const SCALE_KEY: &str = "astrolabe_kit_text_scale";
 
-/// Optional owned font bytes overriding embedded `sternbild-tokens` fonts.
+/// Embedded `Astrolabe Display` OpenType font bytes for the application wordmark.
+pub const ASTROLABE_DISPLAY_OTF: &[u8] = include_bytes!("../assets/fonts/AstrolabeDisplay-Regular.otf");
+
+/// Optional owned font bytes overriding the embedded default fonts.
 #[derive(Clone, Debug, Default)]
 pub struct FontConfig {
     /// Regular UI sans-serif bytes (`.ttf` / `.otf` / `.ttc`).
@@ -58,7 +61,7 @@ pub fn mono_family() -> FontFamily {
     FontFamily::Monospace
 }
 
-/// Wordmark display font family (`Sternbild Display`).
+/// Wordmark display font family (`Astrolabe Display`).
 pub fn display_family() -> FontFamily {
     FontFamily::Name("display".into())
 }
@@ -115,7 +118,7 @@ fn install_fonts(ctx: &egui::Context, cfg: &FontConfig) {
         .display
         .clone()
         .map(|b| Arc::new(FontData::from_owned(b)))
-        .unwrap_or_else(|| Arc::new(FontData::from_static(sternbild_tokens::fonts::DISPLAY_OTF)));
+        .unwrap_or_else(|| Arc::new(FontData::from_static(ASTROLABE_DISPLAY_OTF)));
 
     let symbols_face = load_system_face("/System/Library/Fonts/Apple Symbols.ttf", 0)
         .or_else(|| load_system_face("/System/Library/Fonts/Supplemental/Apple Symbols.ttf", 0));
@@ -268,15 +271,10 @@ pub fn sans_job(text: &str, size: f32, text_color: Color32, medium: bool) -> Lay
     job(text, FontId::new(size, family), text_color, 0.0)
 }
 
-/// Builds a tracked uppercase wordmark job using `Sternbild Display`.
+/// Builds an uppercase wordmark job using `Astrolabe Display`.
 pub fn wordmark_job(text: &str, text_color: Color32) -> LayoutJob {
     let upper = text.to_ascii_uppercase();
-    job(
-        &upper,
-        FontId::new(font_size::WORDMARK, display_family()),
-        text_color,
-        sternbild_tokens::tracking::APP_WORDMARK * font_size::WORDMARK,
-    )
+    job(&upper, FontId::new(font_size::WORDMARK, display_family()), text_color, 0.0)
 }
 
 /// Paints `layout_job` vertically centered in `rect`, aligned horizontally by `align`.
@@ -302,4 +300,66 @@ pub fn paint_job(painter: &Painter, rect: Rect, mut layout_job: LayoutJob, align
 /// Measures the horizontal width of `layout_job` without painting it.
 pub fn job_width(ui: &Ui, layout_job: LayoutJob) -> f32 {
     ui.painter().layout_job(layout_job).size().x
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn astrolabe_display_otf_has_valid_otto_header() {
+        assert!(ASTROLABE_DISPLAY_OTF.len() > 4);
+        assert_eq!(&ASTROLABE_DISPLAY_OTF[..4], b"OTTO");
+    }
+
+    #[test]
+    fn wordmark_job_uses_astrolabe_display_without_extra_tracking() {
+        let layout = wordmark_job("Astrolabe", color::TEXT);
+        assert_eq!(layout.text, "ASTROLABE");
+        assert_eq!(layout.sections.len(), 1);
+        let fmt = &layout.sections[0].format;
+        assert_eq!(fmt.font_id, FontId::new(font_size::WORDMARK, display_family()));
+        assert_eq!(fmt.extra_letter_spacing, 0.0);
+        assert_eq!(fmt.color, color::TEXT);
+    }
+
+    #[test]
+    fn install_loads_astrolabe_display_and_shapes_wordmark() {
+        let ctx = egui::Context::default();
+        install(&ctx);
+        let mut shaped_size = vec2(0.0, 0.0);
+        let mut shaped_text = String::new();
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let galley = ui.painter().layout_job(wordmark_job("Astrolabe", color::TEXT));
+            shaped_size = galley.size();
+            shaped_text = galley.text().to_owned();
+        });
+        out.textures_delta.clear();
+        assert_eq!(shaped_text, "ASTROLABE");
+        assert!(shaped_size.x > 0.0 && shaped_size.y > 0.0);
+
+        // Confirm Astrolabe Display (4753 em-units with GPOS kern) shapes distinctly from Sternbild Display.
+        let sternbild_ctx = egui::Context::default();
+        install_with(
+            &sternbild_ctx,
+            &ThemeConfig {
+                fonts: FontConfig {
+                    display: Some(sternbild_tokens::fonts::DISPLAY_OTF.to_vec()),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        );
+        let mut sternbild_width = 0.0;
+        let mut sternbild_out = sternbild_ctx.run_ui(egui::RawInput::default(), |ui| {
+            sternbild_width = job_width(ui, wordmark_job("Astrolabe", color::TEXT));
+        });
+        sternbild_out.textures_delta.clear();
+        assert!(
+            shaped_size.x < sternbild_width,
+            "expected Astrolabe Display width ({}) to be narrower than Sternbild Display ({})",
+            shaped_size.x,
+            sternbild_width
+        );
+    }
 }

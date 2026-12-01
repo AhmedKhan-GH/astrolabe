@@ -621,6 +621,9 @@ mod tests {
             return;
         };
         let out_path = home.join(".worktrees").join("astrolabe").join("scratch").join("wf").join("location.png");
+        let out_path = std::env::var_os("ASTROLABE_CAPTURE_DIR")
+            .map(|dir| PathBuf::from(dir).join("location.png"))
+            .unwrap_or(out_path);
         if let Some(parent) = out_path.parent() {
             std::fs::create_dir_all(parent).expect("create wf capture directory");
         }

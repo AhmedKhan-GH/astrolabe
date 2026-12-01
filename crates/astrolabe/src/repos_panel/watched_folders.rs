@@ -689,11 +689,16 @@ mod tests {
     fn offscreen_capture_watched_folders_demo_png() {
         let cfg = CaptureConfig { size: vec2(1440.0, 900.0), pixels_per_point: 2.0, steps: 5 };
         let tmp;
-        let out_path = match scratch_wf_dir() {
-            Some(dir) => dir.join("watched-folders.png"),
-            None => {
-                tmp = tempfile::tempdir().unwrap();
-                tmp.path().join("watched-folders.png")
+        let out_path = if let Some(dir) = std::env::var_os("ASTROLABE_CAPTURE_DIR").map(PathBuf::from) {
+            std::fs::create_dir_all(&dir).expect("create capture directory");
+            dir.join("watched-folders.png")
+        } else {
+            match scratch_wf_dir() {
+                Some(dir) => dir.join("watched-folders.png"),
+                None => {
+                    tmp = tempfile::tempdir().unwrap();
+                    tmp.path().join("watched-folders.png")
+                }
             }
         };
         let out = render_eframe_png(&out_path, &cfg, |cc| {

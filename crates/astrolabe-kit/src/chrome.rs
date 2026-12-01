@@ -69,7 +69,7 @@ fn icon_texture(ctx: &egui::Context) -> Option<egui::TextureHandle> {
     Some(texture)
 }
 
-/// Draws the Astrolabe icon and uppercase tracked wordmark inside a command bar.
+/// Draws the Astrolabe icon and uppercase wordmark inside a command bar.
 pub fn masthead(ui: &mut Ui, wordmark: &str) -> Response {
     let mark_size = metric::MARK;
     let mark_gap = sternbild_tokens::space::S2;
