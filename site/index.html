@@ -15,7 +15,7 @@
 <meta property="og:image" content="https://ahmedkhan-gh.github.io/astrolabe/assets/og.png">
 <meta name="twitter:card" content="summary_large_image">
 <style>
-  @font-face { font-family: "Sternbild Display"; src: url("https://ahmedkhan-gh.github.io/organization/assets/fonts/SternbildDisplay-Regular.woff2") format("woff2"); font-display: swap; }
+  @font-face { font-family: "Astrolabe Display"; src: url("https://ahmedkhan-gh.github.io/organization/assets/fonts/AstrolabeDisplay-Regular.woff2") format("woff2"); font-display: swap; }
   @font-face { font-family: "Plex Condensed"; src: url("assets/fonts/IBMPlexSansCondensed-Regular.ttf") format("truetype"); font-display: swap; }
   @font-face { font-family: "Source Code Pro"; src: url("assets/fonts/SourceCodePro-Regular.ttf") format("truetype"); font-display: swap; }
 
@@ -34,7 +34,7 @@
     --bronze: #b38b59;
     --bronze-hover: #c49b68;
     --max: 1160px;
-    --display: "Sternbild Display", "Plex Condensed", sans-serif;
+    --display: "Astrolabe Display", "Plex Condensed", sans-serif;
     --text: "Plex Condensed", -apple-system, "Helvetica Neue", sans-serif;
     --mono: "Source Code Pro", ui-monospace, Menlo, monospace;
     color-scheme: dark;
@@ -68,8 +68,9 @@
   @media (prefers-reduced-motion: reduce) { .beam-layer { animation: none; opacity: .8; } }
   .hero .wrap { position: relative; }
   .hero-mark { display: block; width: 136px; height: 136px; margin: 0 auto 26px; overflow: visible; }
-  .hero h1 { font: clamp(44px, 10.5vw, 116px)/1 var(--display); letter-spacing: .16em; padding-left: .16em; margin: 0 auto 26px;
-             font-weight: normal; text-transform: uppercase; text-shadow: 0 18px 44px rgba(0, 0, 0, .55); }
+  .hero h1 { font: clamp(44px, 10.5vw, 116px)/1 var(--display); letter-spacing: 0; padding-left: 0; margin: 0 auto 26px;
+             font-weight: normal; font-kerning: normal; font-feature-settings: "kern" 1; font-synthesis: none;
+             text-transform: uppercase; text-shadow: 0 18px 44px rgba(0, 0, 0, .55); }
   .lede { color: var(--secondary); font-size: clamp(17px, 1.9vw, 20px); max-width: 720px; margin: 0 auto 36px; }
   .actions { display: flex; flex-wrap: wrap; gap: 12px; justify-content: center; }
   .shot { margin: 64px auto 0; max-width: 1100px; }
@@ -133,7 +134,7 @@
 <sternbild-bar variant="product"><a href="https://ahmedkhan-gh.github.io/organization/">Sternbild</a></sternbild-bar>
 
 
-<sternbild-product-header name="Astrolabe" home="#top" icon="https://ahmedkhan-gh.github.io/organization/assets/astrolabe-icon-minerals.svg">
+<sternbild-product-header name="Astrolabe" font="astrolabe" home="#top" icon="https://ahmedkhan-gh.github.io/organization/assets/astrolabe-icon-minerals.svg">
   <a href="docs/">Docs</a>
   <a href="https://github.com/AhmedKhan-GH/astrolabe" data-icon="github" aria-label="Source">Source</a>
   <span data-style="outline" role="link" aria-disabled="true" title="Download in preparation">Download</span>
