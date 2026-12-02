@@ -105,16 +105,6 @@
   .closing { text-align: center; padding: 120px 0 110px; }
   .closing .wrap { border-top: 0; padding-top: 0; }
 
-  /* Footer */
-  footer { border-top: 1px solid var(--rule-faint); background: var(--night); padding: 44px 0 56px; color: var(--faint); font-size: 14px; }
-  footer .wrap { display: flex; flex-wrap: wrap; gap: 28px; align-items: center; justify-content: space-between; }
-  .house { display: flex; flex-direction: column; align-items: flex-start; gap: 10px; color: var(--secondary); }
-  .house img { height: 44px; width: auto; }
-  .house-url { font: 15px/1 var(--text); letter-spacing: .04em; color: var(--faint); }
-  .house:hover .house-url { color: var(--bronze-hover); }
-  footer .links { display: flex; gap: 22px; flex-wrap: wrap; font: 12px/1 var(--text); letter-spacing: .18em; text-transform: uppercase; }
-  footer a:hover { color: var(--parchment); }
-
   @media (max-width: 960px) {
     .toc ol { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 28px; }
   }
@@ -129,6 +119,7 @@
 </style>
 <script src="https://ahmedkhan-gh.github.io/organization/shared/sternbild-bar.js"></script>
 <script src="https://ahmedkhan-gh.github.io/organization/shared/sternbild-product-header.js"></script>
+<script src="https://ahmedkhan-gh.github.io/organization/shared/sternbild-footer.js"></script>
 </head>
 <body>
 <sternbild-bar variant="product"><a href="https://ahmedkhan-gh.github.io/organization/">Sternbild</a></sternbild-bar>
@@ -312,15 +303,7 @@
   </section>
 </main>
 
-<footer>
-  <div class="wrap">
-    <a class="house" href="https://sternbild.org"><img src="https://ahmedkhan-gh.github.io/organization/assets/sternbild-lockup.svg" alt="Sternbild"><span class="house-url">sternbild.org</span></a>
-    <div class="links">
-      <a href="docs/">Docs</a>
-      <a href="https://github.com/AhmedKhan-GH/astrolabe">GitHub ↗</a>
-    </div>
-  </div>
-</footer>
+<sternbild-footer data-product="astrolabe" data-home="#top"><a href="#top">Astrolabe</a> &middot; &copy; 2026 Sternbild Organization</sternbild-footer>
 
 </body>
 </html>
