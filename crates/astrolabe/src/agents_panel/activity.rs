@@ -27,6 +27,20 @@ pub(crate) const PACKET_DURATION: f64 = motion::duration::MOVE_MS as f64 / 1000.
 /// Packet easing curve derived from `sternbild_tokens::motion::easing::STANDARD`.
 pub(crate) const PACKET_EASING: [f32; 4] = motion::easing::STANDARD;
 
+/// Exit notice hold duration (`5.0 s`) matching `agents::limits::ollama::EVERY` reconciliation.
+pub(crate) const EXIT_NOTICE_SECS: f64 = agents::limits::ollama::EVERY.as_secs_f64();
+
+/// Exit fade duration (`0.3 s`) matching `egui::style::ScrollAnimation::default().duration.max`.
+pub(crate) const EXIT_FADE_SECS: f32 = PACKET_DURATION as f32;
+
+/// Visible row in the Activity live map with its pre-order depth and animated opacity.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct MapRow {
+    pub(crate) agent_idx: usize,
+    pub(crate) depth: usize,
+    pub(crate) opacity: f32,
+}
+
 /// Evaluates a CSS cubic Bezier easing curve `[x1, y1, x2, y2]` at normalized time `u in [0, 1]`.
 pub(crate) fn eval_cubic_bezier(control: [f32; 4], u: f32) -> f32 {
     let x = u.clamp(0.0, 1.0);
@@ -288,12 +302,12 @@ fn agent_tooltip(node: &AgentNode, now: f64) -> String {
     lines.join("\n")
 }
 
-fn continues_at_depth(rows: &[(usize, usize)], pos: usize, target_depth: usize) -> bool {
-    for &(_, d) in &rows[pos + 1..] {
-        if d == target_depth {
+fn continues_at_depth(rows: &[MapRow], pos: usize, target_depth: usize) -> bool {
+    for row in &rows[pos + 1..] {
+        if row.depth == target_depth {
             return true;
         }
-        if d < target_depth {
+        if row.depth < target_depth {
             return false;
         }
     }
@@ -421,8 +435,108 @@ impl MsgColumns {
 }
 
 impl AgentsPanel {
-    /// Ensures `selected_agent` points to a present agent whenever the snapshot is non-empty.
-    pub(super) fn ensure_selected_agent(&mut self) {
+    /// Computes visible `MapRow` entries for the Activity map at `now`, plus the shortest
+    /// remaining exit-notice duration (in seconds) when any exited node awaits fade-out.
+    pub(crate) fn visible_activity_rows(
+        &self,
+        ctx: &egui::Context,
+        now: f64,
+    ) -> (Vec<MapRow>, Option<f64>) {
+        let activity = &self.shared.activity;
+        let all_rows = activity.tree_rows();
+        if all_rows.is_empty() {
+            return (Vec::new(), None);
+        }
+        if self.show_finished {
+            let rows = all_rows
+                .into_iter()
+                .map(|(agent_idx, depth)| MapRow {
+                    agent_idx,
+                    depth,
+                    opacity: 1.0,
+                })
+                .collect();
+            return (rows, None);
+        }
+
+        let n = activity.agents.len();
+        let disabled_alpha = ctx.style_of(ctx.theme()).visuals.disabled_alpha();
+        let mut tree_children: Vec<Vec<usize>> = vec![Vec::new(); n];
+        let mut ancestor_at_depth: Vec<usize> = Vec::new();
+        for &(idx, depth) in &all_rows {
+            if depth > 0
+                && let Some(&parent_idx) = ancestor_at_depth.get(depth - 1)
+            {
+                tree_children[parent_idx].push(idx);
+            }
+            if ancestor_at_depth.len() <= depth {
+                ancestor_at_depth.resize(depth + 1, idx);
+            } else {
+                ancestor_at_depth[depth] = idx;
+            }
+        }
+
+        let mut subtree_active = vec![false; n];
+        let mut opacities = vec![0.0_f32; n];
+        let mut min_remaining_notice: Option<f64> = None;
+
+        for &(idx, _) in all_rows.iter().rev() {
+            let node = &activity.agents[idx];
+            let is_running = node.state == AgentRunState::Running;
+            let remaining_notice = if is_running {
+                None
+            } else {
+                node.ended_at
+                    .map(|end| EXIT_NOTICE_SECS - (now - end))
+                    .filter(|&rem| rem > 0.0)
+            };
+            if let Some(rem) = remaining_notice {
+                let clamped = rem.min(EXIT_NOTICE_SECS);
+                min_remaining_notice =
+                    Some(min_remaining_notice.map_or(clamped, |cur| cur.min(clamped)));
+            }
+            let is_noticing = remaining_notice.is_some();
+            let has_active_descendant = tree_children[idx].iter().any(|&c| subtree_active[c]);
+            subtree_active[idx] = is_running || is_noticing || has_active_descendant;
+
+            let target = if is_running || (!has_active_descendant && is_noticing) {
+                1.0
+            } else if has_active_descendant {
+                disabled_alpha
+            } else {
+                0.0
+            };
+
+            let anim_id =
+                egui::Id::unique(("activity_live_opacity", self.show_finished_gen, &node.id.0));
+            let mut opacity = ctx.animate_value_with_time(anim_id, target, EXIT_FADE_SECS);
+            let max_child_opacity = tree_children[idx]
+                .iter()
+                .map(|&c| opacities[c])
+                .fold(0.0_f32, f32::max);
+            if max_child_opacity > 0.0 {
+                opacity = opacity.max(max_child_opacity * disabled_alpha);
+            }
+            opacities[idx] = opacity;
+        }
+
+        let visible = all_rows
+            .into_iter()
+            .filter_map(|(agent_idx, depth)| {
+                let opacity = opacities[agent_idx];
+                (opacity > 0.0).then_some(MapRow {
+                    agent_idx,
+                    depth,
+                    opacity,
+                })
+            })
+            .collect();
+        (visible, min_remaining_notice)
+    }
+
+    /// Ensures `selected_agent` stays pinned to a present session agent (even after exit and fade)
+    /// or defaults to the first visible agent on the map when nothing is selected.
+    pub(super) fn ensure_selected_agent(&mut self, visible_rows: &[MapRow]) {
         let activity = &self.shared.activity;
         if activity.agents.is_empty() {
             self.selected_agent = None;
@@ -433,22 +547,25 @@ impl AgentsPanel {
             .as_ref()
             .is_some_and(|id| activity.agent(id).is_some());
         if !still_present {
-            let rows = activity.tree_rows();
-            self.selected_agent = rows
+            self.selected_agent = visible_rows
                 .first()
-                .map(|&(idx, _)| activity.agents[idx].id.clone());
+                .map(|row| activity.agents[row.agent_idx].id.clone());
         }
     }
 
-    /// Steps selection forward (`+1`) or backward (`-1`) through `tree_rows()`.
-    pub(super) fn step_activity_selection(&self, delta: isize) -> Option<AgentId> {
-        let rows = self.shared.activity.tree_rows();
+    /// Steps selection forward (`+1`) or backward (`-1`) through currently visible map rows.
+    pub(super) fn step_activity_selection(
+        &self,
+        ctx: &egui::Context,
+        delta: isize,
+    ) -> Option<AgentId> {
+        let (rows, _) = self.visible_activity_rows(ctx, self.now());
         if rows.is_empty() {
             return None;
         }
         let current = self.selected_agent.as_ref().and_then(|id| {
             rows.iter()
-                .position(|&(idx, _)| &self.shared.activity.agents[idx].id == id)
+                .position(|row| &self.shared.activity.agents[row.agent_idx].id == id)
         });
         let next = match current {
             Some(pos) => {
@@ -459,9 +576,10 @@ impl AgentsPanel {
                     pos.saturating_add(delta as usize).min(max_idx)
                 }
             }
+            None if delta < 0 => rows.len() - 1,
             None => 0,
         };
-        Some(self.shared.activity.agents[rows[next].0].id.clone())
+        Some(self.shared.activity.agents[rows[next].agent_idx].id.clone())
     }
 
     /// Renders the three-pane Agents Activity workspace (`Spawn Tree`, `Message Flow`, `Live Feed`).
@@ -471,13 +589,20 @@ impl AgentsPanel {
         workspace: Rect,
         clicks: &mut Vec<Click>,
     ) {
-        self.ensure_selected_agent();
         let now = self.now();
+        let (visible_rows, next_notice_expiry) = self.visible_activity_rows(ui.ctx(), now);
+        if !self.demo
+            && let Some(rem) = next_notice_expiry
+        {
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_secs_f64(rem.max(0.01)));
+        }
+        self.ensure_selected_agent(&visible_rows);
+
         let scale = theme::text_scale(ui.ctx());
         let (tree_rect, flow_rect, feed_rect) = activity_pane_rects(workspace, scale);
 
         let activity = &self.shared.activity;
-        let tree_rows = activity.tree_rows();
         let running = activity.running_count();
         let total = activity.agents.len();
         let tree_meta = format!("{running} RUNNING · {total} TOTAL");
@@ -487,15 +612,26 @@ impl AgentsPanel {
             .shortcut("⌘4")
             .padding(0.0)
             .show(ui, tree_rect, |ui| {
-                self.spawn_tree_body(ui, &tree_rows, now, scale, clicks);
+                self.spawn_tree_body(ui, &visible_rows, now, scale, clicks);
             });
 
-        let in_flight = activity
+        let opacity_by_id: HashMap<AgentId, f32> = visible_rows
+            .iter()
+            .map(|row| (activity.agents[row.agent_idx].id.clone(), row.opacity))
+            .collect();
+        let map_messages: Vec<(&AgentMessage, f32)> = activity
             .messages
             .iter()
-            .filter(|m| packet_progress(m.at, now).is_some())
+            .filter_map(|m| {
+                let (&from_op, &to_op) = (opacity_by_id.get(&m.from)?, opacity_by_id.get(&m.to)?);
+                Some((m, from_op.min(to_op)))
+            })
+            .collect();
+        let in_flight = map_messages
+            .iter()
+            .filter(|(m, _)| packet_progress(m.at, now).is_some())
             .count();
-        let total_msgs = activity.messages.len();
+        let total_msgs = map_messages.len();
         let flow_meta = if in_flight > 0 {
             format!("{in_flight} IN FLIGHT · {total_msgs} MESSAGES")
         } else {
@@ -507,7 +643,16 @@ impl AgentsPanel {
             .left_rule(true)
             .padding(0.0)
             .show(ui, flow_rect, |ui| {
-                self.message_flow_body(ui, &tree_rows, in_flight, now, scale, clicks);
+                self.message_flow_body(
+                    ui,
+                    &visible_rows,
+                    &opacity_by_id,
+                    &map_messages,
+                    in_flight,
+                    now,
+                    scale,
+                    clicks,
+                );
             });
 
         let selected_node = self
@@ -535,7 +680,7 @@ impl AgentsPanel {
     fn spawn_tree_body(
         &self,
         ui: &mut Ui,
-        tree_rows: &[(usize, usize)],
+        tree_rows: &[MapRow],
         now: f64,
         scale: f32,
         clicks: &mut Vec<Click>,
@@ -593,9 +738,11 @@ impl AgentsPanel {
                 ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
                 let w = ui.available_width().max(1.0);
 
-                for (row_pos, &(agent_idx, depth)) in tree_rows.iter().enumerate() {
+                for (row_pos, row) in tree_rows.iter().enumerate() {
+                    let (agent_idx, depth) = (row.agent_idx, row.depth);
                     let node = &self.shared.activity.agents[agent_idx];
                     let is_selected = self.selected_agent.as_ref() == Some(&node.id);
+                    let is_exited = node.state != AgentRunState::Running;
                     let row_label = agent_row_a11y_label(node);
 
                     let (rect, resp) = ui.allocate_exact_size(vec2(w, row_h), Sense::click());
@@ -609,7 +756,8 @@ impl AgentsPanel {
                     });
 
                     let rcols = TreeColumns::compute(rect, state_w, scale);
-                    let p = ui.painter().clone();
+                    let mut p = ui.painter().clone();
+                    p.multiply_opacity(row.opacity);
 
                     if is_selected {
                         p.rect_filled(rect, 0.0, color::SELECTED);
@@ -623,6 +771,8 @@ impl AgentsPanel {
                         );
                     } else if resp.hovered() {
                         p.rect_filled(rect, 0.0, color::PLATE_HOVER);
+                    } else if is_exited {
+                        p.rect_filled(rect, 0.0, color::BACKGROUND_APP);
                     }
                     draw::rule_h(
                         &p,
@@ -671,8 +821,8 @@ impl AgentsPanel {
                         pos2(tile_left + icon_size * 0.5, rect.center().y),
                         Vec2::splat(icon_size),
                     );
-                    self.paint_tile(
-                        ui,
+                    self.paint_tile_on(
+                        &p,
                         tile_rect,
                         self.provider_icon(node.kind.provider()),
                         &node.label,
@@ -683,6 +833,8 @@ impl AgentsPanel {
                     let unlinked = !node.link.is_linked();
                     let name_ink = if is_selected {
                         color::BRONZE
+                    } else if is_exited {
+                        color::SECONDARY
                     } else {
                         color::PARCHMENT
                     };
@@ -824,10 +976,13 @@ impl AgentsPanel {
     // -----------------------------------------------------------------------
     // Middle Pane: Message Flow (Graph Canvas + Message Table)
 
+    #[allow(clippy::too_many_arguments)]
     fn message_flow_body(
         &self,
         ui: &mut Ui,
-        tree_rows: &[(usize, usize)],
+        visible_rows: &[MapRow],
+        opacity_by_id: &HashMap<AgentId, f32>,
+        map_messages: &[(&AgentMessage, f32)],
         in_flight: usize,
         now: f64,
         scale: f32,
@@ -837,7 +992,17 @@ impl AgentsPanel {
         let (graph_rect, table_rect) = split_vertical(inner, 0.58, 180.0 * scale, 130.0 * scale);
 
         pane_child(ui, "activity_flow_graph", graph_rect, |ui| {
-            self.message_flow_graph(ui, graph_rect, tree_rows, in_flight, now, scale, clicks);
+            self.message_flow_graph(
+                ui,
+                graph_rect,
+                visible_rows,
+                opacity_by_id,
+                map_messages,
+                in_flight,
+                now,
+                scale,
+                clicks,
+            );
         });
 
         draw::rule_h(
@@ -852,7 +1017,7 @@ impl AgentsPanel {
             table_rect.max,
         );
         pane_child(ui, "activity_flow_table", table_inner, |ui| {
-            self.message_flow_table(ui, now, scale, clicks);
+            self.message_flow_table(ui, map_messages, now, scale, clicks);
         });
     }
 
@@ -861,7 +1026,9 @@ impl AgentsPanel {
         &self,
         ui: &mut Ui,
         graph_rect: Rect,
-        tree_rows: &[(usize, usize)],
+        visible_rows: &[MapRow],
+        opacity_by_id: &HashMap<AgentId, f32>,
+        map_messages: &[(&AgentMessage, f32)],
         in_flight: usize,
         now: f64,
         scale: f32,
@@ -887,17 +1054,22 @@ impl AgentsPanel {
             graph_rect.max,
         );
         let activity = &self.shared.activity;
-        if activity.agents.is_empty() {
+        if visible_rows.is_empty() {
             paint_centered_muted(ui, canvas_rect, "No Active Agents");
             return;
         }
 
-        let layout = compute_graph_layout(canvas_rect, activity, tree_rows, scale);
+        let layout_rows: Vec<(usize, usize)> = visible_rows
+            .iter()
+            .map(|r| (r.agent_idx, r.depth))
+            .collect();
+        let layout = compute_graph_layout(canvas_rect, activity, &layout_rows, scale);
         let selected_id = self.selected_agent.as_ref();
 
-        // Collect spawn edges so coordination edges can offset cleanly when parallel or antiparallel.
+        // Collect spawn edges between visible map agents so coordination edges offset cleanly.
         let mut spawn_pairs: HashSet<(&AgentId, &AgentId)> = HashSet::new();
-        for node in &activity.agents {
+        for row in visible_rows {
+            let node = &activity.agents[row.agent_idx];
             if let Some(parent_id) = &node.parent_id
                 && let (Some(&from_rect), Some(&to_rect)) =
                     (layout.by_id.get(parent_id), layout.by_id.get(&node.id))
@@ -909,14 +1081,21 @@ impl AgentsPanel {
                 } else {
                     color::RULE
                 };
+                let pair_opacity = opacity_by_id
+                    .get(parent_id)
+                    .copied()
+                    .unwrap_or(1.0)
+                    .min(row.opacity);
+                let mut ep = p.clone();
+                ep.multiply_opacity(pair_opacity);
                 let (p0, p1) = edge_endpoints(from_rect, to_rect, 0.0);
-                paint_directed_edge(&p, p0, p1, edge_color, scale);
+                paint_directed_edge(&ep, p0, p1, edge_color, scale);
             }
         }
 
-        // Draw unique coordination edges in `color::INFO`, offset by 4 px if parallel to a spawn edge.
+        // Draw unique coordination edges between visible map agents in `color::INFO`.
         let mut seen_coord: HashSet<(&AgentId, &AgentId)> = HashSet::new();
-        for msg in &activity.messages {
+        for &(msg, pair_opacity) in map_messages {
             if !matches!(msg.kind, MessageKind::CoordinationFile { .. }) {
                 continue;
             }
@@ -929,13 +1108,15 @@ impl AgentsPanel {
                 let parallel = spawn_pairs.contains(&(&msg.from, &msg.to))
                     || spawn_pairs.contains(&(&msg.to, &msg.from));
                 let offset = if parallel { space::S1 * scale } else { 0.0 };
+                let mut ep = p.clone();
+                ep.multiply_opacity(pair_opacity);
                 let (p0, p1) = edge_endpoints(from_rect, to_rect, offset);
-                paint_directed_edge(&p, p0, p1, color::INFO, scale);
+                paint_directed_edge(&ep, p0, p1, color::INFO, scale);
             }
         }
 
-        // Draw moving packets along active edges.
-        for msg in &activity.messages {
+        // Draw moving packets along active visible edges.
+        for &(msg, pair_opacity) in map_messages {
             let Some(progress) = packet_progress(msg.at, now) else {
                 continue;
             };
@@ -952,10 +1133,12 @@ impl AgentsPanel {
             let pos = p0 + (p1 - p0) * progress;
             let tone_color = message_kind_tone(&msg.kind).color();
 
+            let mut pp = p.clone();
+            pp.multiply_opacity(pair_opacity);
             let plate = Rect::from_center_size(pos, Vec2::splat(15.0 * scale));
-            p.rect_filled(plate, 0.0, color::SURFACE);
-            draw::box_outline(&p, plate, tone_color);
-            draw::diamond(&p, pos, 5.5, tone_color, true);
+            pp.rect_filled(plate, 0.0, color::SURFACE);
+            draw::box_outline(&pp, plate, tone_color);
+            draw::diamond(&pp, pos, 5.5, tone_color, true);
         }
 
         if in_flight > 0 && !self.demo {
@@ -966,6 +1149,11 @@ impl AgentsPanel {
         for placed in &layout.nodes {
             let node = &activity.agents[placed.agent_idx];
             let is_selected = selected_id == Some(&node.id);
+            let is_exited = node.state != AgentRunState::Running;
+            let node_opacity = opacity_by_id.get(&node.id).copied().unwrap_or(1.0);
+            let mut np = p.clone();
+            np.multiply_opacity(node_opacity);
+
             let resp = ui.interact(
                 placed.rect,
                 ui.scope_id().with(("activity_graph_node", &node.id.0)),
@@ -985,16 +1173,20 @@ impl AgentsPanel {
                 color::SELECTED
             } else if resp.hovered() {
                 color::SURFACE_HOVER
+            } else if is_exited {
+                color::BACKGROUND_APP
             } else {
                 color::SURFACE
             };
             let border = if is_selected {
                 color::BRONZE
+            } else if is_exited {
+                color::RULE_FAINT
             } else {
                 color::RULE
             };
-            p.rect_filled(placed.rect, 0.0, fill);
-            draw::box_outline(&p, placed.rect, border);
+            np.rect_filled(placed.rect, 0.0, fill);
+            draw::box_outline(&np, placed.rect, border);
 
             let pad_x = space::S2 * scale;
             let pad_y = space::S1 * scale;
@@ -1012,7 +1204,7 @@ impl AgentsPanel {
             let state_color = run_state_tone(node.state).color();
             let diamond_center = pos2(top_rect.left() + 4.5, top_rect.center().y);
             draw::diamond(
-                &p,
+                &np,
                 diamond_center,
                 3.5,
                 state_color,
@@ -1028,30 +1220,40 @@ impl AgentsPanel {
             );
             let name_ink = if is_selected {
                 color::BRONZE
+            } else if is_exited {
+                color::SECONDARY
             } else {
                 color::PARCHMENT
             };
             theme::paint_job(
-                &p,
+                &np,
                 label_rect,
                 theme::sans_job(&node.label, font_size::BODY, name_ink, is_selected),
                 Align::Min,
                 true,
             );
 
-            let sub_text = match (node.pid, node.link.is_linked()) {
-                (Some(pid), true) => format!("PID {pid}"),
-                (Some(pid), false) => format!("PID {pid} · Unlinked"),
-                (None, true) => node.link.session_id().unwrap_or("Subagent").to_owned(),
-                (None, false) => "Unlinked".to_owned(),
-            };
-            let sub_color = if node.link.is_linked() {
-                color::SECONDARY
+            let sub_text = if is_exited {
+                let state_word = node.state.label();
+                match node.pid {
+                    Some(pid) => format!("PID {pid} · {state_word}"),
+                    None => state_word.to_owned(),
+                }
             } else {
+                match (node.pid, node.link.is_linked()) {
+                    (Some(pid), true) => format!("PID {pid}"),
+                    (Some(pid), false) => format!("PID {pid} · Unlinked"),
+                    (None, true) => node.link.session_id().unwrap_or("Subagent").to_owned(),
+                    (None, false) => "Unlinked".to_owned(),
+                }
+            };
+            let sub_color = if is_exited || !node.link.is_linked() {
                 color::FAINT
+            } else {
+                color::SECONDARY
             };
             theme::paint_job(
-                &p,
+                &np,
                 bot_rect,
                 theme::mono_job(&sub_text, font_size::CHIP, sub_color),
                 Align::Min,
@@ -1067,7 +1269,14 @@ impl AgentsPanel {
         }
     }
 
-    fn message_flow_table(&self, ui: &mut Ui, now: f64, scale: f32, clicks: &mut Vec<Click>) {
+    fn message_flow_table(
+        &self,
+        ui: &mut Ui,
+        map_messages: &[(&AgentMessage, f32)],
+        now: f64,
+        scale: f32,
+        clicks: &mut Vec<Click>,
+    ) {
         ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
         let width = ui.available_width().max(1.0);
         let kind_w = (status_chip_size(ui.painter(), "Watched File").x + space::S1 * scale)
@@ -1103,14 +1312,14 @@ impl AgentsPanel {
         }
 
         let activity = &self.shared.activity;
-        if activity.messages.is_empty() {
+        if map_messages.is_empty() {
             let empty_rect = ui.available_rect_before_wrap();
             paint_centered_muted(ui, empty_rect, "No Messages Yet");
             return;
         }
 
-        let mut ordered: Vec<&AgentMessage> = activity.messages.iter().collect();
-        ordered.sort_by(|a, b| b.at.total_cmp(&a.at).then_with(|| b.id.cmp(&a.id)));
+        let mut ordered: Vec<(&AgentMessage, f32)> = map_messages.to_vec();
+        ordered.sort_by(|(a, _), (b, _)| b.at.total_cmp(&a.at).then_with(|| b.id.cmp(&a.id)));
 
         let row_h = ((metric::ROW + space::S2) * scale).floor();
         let selected_id = self.selected_agent.as_ref();
@@ -1122,7 +1331,7 @@ impl AgentsPanel {
                 ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
                 let w = ui.available_width().max(1.0);
 
-                for (i, msg) in ordered.iter().enumerate() {
+                for (i, &(msg, pair_opacity)) in ordered.iter().enumerate() {
                     let from_name = short_agent_name(activity, &msg.from);
                     let to_name = short_agent_name(activity, &msg.to);
                     let channel = format!("{from_name} → {to_name}");
@@ -1134,7 +1343,8 @@ impl AgentsPanel {
                     });
 
                     let rcols = MsgColumns::compute(rect, kind_w, scale);
-                    let p = ui.painter().clone();
+                    let mut p = ui.painter().clone();
+                    p.multiply_opacity(pair_opacity);
                     let related = selected_id.is_some_and(|s| s == &msg.from || s == &msg.to);
                     if resp.hovered() {
                         p.rect_filled(rect, 0.0, color::PLATE_HOVER);
@@ -1827,6 +2037,10 @@ mod tests {
         assert_eq!(packet_progress(100.0, 100.15), Some(mid));
         assert_eq!(packet_progress(100.0, 100.0 + PACKET_DURATION), None);
         assert_eq!(packet_progress(100.0, 101.0), None);
+        assert!(
+            (EXIT_FADE_SECS - egui::style::ScrollAnimation::default().duration.max).abs() < 1e-6
+        );
+        assert!((EXIT_NOTICE_SECS - 5.0).abs() < 1e-6);
     }
 
     #[test]
@@ -2000,11 +2214,49 @@ mod tests {
                 "{w}x{h_px}: flow overlaps feed"
             );
 
-            // All 5 demo agents are exposed in Spawn Tree without vertical overlap, and first root is auto-selected.
+            // By default the live map shows only the 3 Running demo agents; historical finished agents are hidden.
+            assert!(!h.state().agents.show_finished);
             assert_eq!(
                 h.state().agents.selected_agent,
                 Some(AgentId::new("pid:4100:1763140200"))
             );
+            let live_labels = [
+                "Claude 4100: Running",
+                "Gemini 4188: Running",
+                "Claude 4302: Running",
+            ];
+            let finished_labels = ["Claude Subagent: Finished", "Codex 4215: Died"];
+            for hidden in finished_labels {
+                assert!(
+                    h.query_by_label(hidden).is_none(),
+                    "{w}x{h_px}: historical finished agent {hidden} must be hidden on default live map"
+                );
+                assert!(
+                    h.query_by_label(&format!("Graph node: {hidden}")).is_none(),
+                    "{w}x{h_px}: historical finished graph node {hidden} must be hidden on default live map"
+                );
+            }
+
+            // ArrowDown on the live map steps across visible running agents only; ArrowUp steps back.
+            h.key_press(K::ArrowDown);
+            h.run_steps(2);
+            assert_eq!(
+                h.state().agents.selected_agent,
+                Some(AgentId::new("pid:4188:1763140410"))
+            );
+
+            h.key_press(K::ArrowUp);
+            h.run_steps(2);
+            assert_eq!(
+                h.state().agents.selected_agent,
+                Some(AgentId::new("pid:4100:1763140200"))
+            );
+
+            // Toggle "Show Finished" ON to restore all 5 session agents in memory without overlap.
+            h.get_by_label("Show Finished").click();
+            h.run_steps(2);
+            assert!(h.state().agents.show_finished);
+
             let tree_labels = [
                 "Claude 4100: Running",
                 "Claude Subagent: Finished",
@@ -2044,20 +2296,16 @@ mod tests {
                 }
             }
 
-            // ArrowDown steps through tree_rows; ArrowUp steps back.
-            h.key_press(K::ArrowDown);
+            // Toggle "Show Finished" OFF to return to the live map.
+            h.get_by_label("Show Finished").click();
             h.run_steps(2);
-            assert_eq!(
-                h.state().agents.selected_agent,
-                Some(AgentId::new("sub:ses-4100:a7f2"))
-            );
-
-            h.key_press(K::ArrowUp);
-            h.run_steps(2);
-            assert_eq!(
-                h.state().agents.selected_agent,
-                Some(AgentId::new("pid:4100:1763140200"))
-            );
+            assert!(!h.state().agents.show_finished);
+            for visible in live_labels {
+                h.get_by_label(visible);
+            }
+            for hidden in finished_labels {
+                assert!(h.query_by_label(hidden).is_none());
+            }
 
             // Clicking a graph node selects that agent.
             h.get_by_label("Graph node: Gemini 4188: Running").click();

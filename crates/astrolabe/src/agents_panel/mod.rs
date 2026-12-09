@@ -48,6 +48,7 @@ pub enum Click {
     FocusPane(AgentsPane),
     SignIn(Provider),
     SelectAgent(AgentId),
+    ShowFinished(bool),
     WatchedFiles(bool),
     AddWatchedFile,
     RemoveWatchedFile(PathBuf),
@@ -65,6 +66,8 @@ pub struct AgentsPanel {
     pub(crate) key_provider: Provider,
     pub(crate) xiaomi_region: xiaomi::Region,
     pub(crate) selected_agent: Option<AgentId>,
+    pub(crate) show_finished: bool,
+    pub(crate) show_finished_gen: u64,
     pub(crate) watched_files_open: bool,
     pub(crate) watched_file_input: String,
     pub(crate) logos: HashMap<&'static str, egui::TextureHandle>,
@@ -109,6 +112,8 @@ impl AgentsPanel {
             key_provider: Provider::Glm,
             xiaomi_region: xiaomi::Region::China,
             selected_agent: None,
+            show_finished: false,
+            show_finished_gen: 0,
             watched_files_open: false,
             watched_file_input: String::new(),
             logos,
@@ -200,6 +205,12 @@ impl AgentsPanel {
                 Click::SelectAgent(id) => {
                     self.selected_agent = Some(id);
                 }
+                Click::ShowFinished(show) => {
+                    if self.show_finished != show {
+                        self.show_finished = show;
+                        self.show_finished_gen = self.show_finished_gen.wrapping_add(1);
+                    }
+                }
                 Click::WatchedFiles(open) => {
                     self.watched_files_open = open;
                     if open {
@@ -261,11 +272,11 @@ impl AgentsPanel {
         }
         if self.focused_pane == AgentsPane::Activity && !ctx.egui_wants_keyboard_input() {
             if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, K::ArrowDown))
-                && let Some(id) = self.step_activity_selection(1)
+                && let Some(id) = self.step_activity_selection(ctx, 1)
             {
                 clicks.push(Click::SelectAgent(id));
             } else if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, K::ArrowUp))
-                && let Some(id) = self.step_activity_selection(-1)
+                && let Some(id) = self.step_activity_selection(ctx, -1)
             {
                 clicks.push(Click::SelectAgent(id));
             }
@@ -296,7 +307,7 @@ impl AgentsPanel {
                         .active(self.focused_pane == AgentsPane::Ollama && no_modal),
                     SidebarItem::new("agents:activity", "Activity")
                         .icon(IconKind::Cpu)
-                        .count(self.shared.activity.agents.len())
+                        .count(self.shared.activity.running_count())
                         .active(self.focused_pane == AgentsPane::Activity && no_modal),
                 ],
             },
@@ -353,6 +364,12 @@ impl AgentsPanel {
                 .on_hover_text(format!("Watched Files: {count}"));
             if watched.clicked() {
                 clicks.push(Click::WatchedFiles(!self.watched_files_open));
+            }
+            let finished = self.shared.activity.agents.len().saturating_sub(self.shared.activity.running_count());
+            let show_done = widgets::toggle_button(ui, "Show Finished", self.show_finished)
+                .on_hover_text(format!("Finished in Session: {finished}"));
+            if show_done.clicked() {
+                clicks.push(Click::ShowFinished(!self.show_finished));
             }
         }
     }
@@ -617,13 +634,28 @@ impl AgentsPanel {
     }
 
     pub(crate) fn paint_tile(&self, ui: &Ui, rect: Rect, icon: Option<&egui::TextureHandle>, name: &str) {
+        self.paint_tile_on(ui.painter(), rect, icon, name);
+    }
+
+    pub(crate) fn paint_tile_on(
+        &self,
+        painter: &egui::Painter,
+        rect: Rect,
+        icon: Option<&egui::TextureHandle>,
+        name: &str,
+    ) {
         match icon {
             Some(tex) => {
-                egui::Image::from_texture((tex.id(), rect.size())).paint_at(ui, rect);
+                painter.image(
+                    tex.id(),
+                    rect,
+                    Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+                    Color32::WHITE,
+                );
             }
             None => {
                 let glyph = name.chars().next().unwrap_or('?').to_ascii_uppercase().to_string();
-                widgets::badge_tile(ui.painter(), rect, &glyph, false);
+                widgets::badge_tile(painter, rect, &glyph, false);
             }
         }
     }

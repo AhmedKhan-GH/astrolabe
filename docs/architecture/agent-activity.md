@@ -83,7 +83,11 @@ The `Activity` view sits inside the `Agents` panel and follows `astrolabe-kit` m
 - `Message Flow` in the middle draws directed spawn and coordination edges with live packets that travel from sender to receiver.
 - `Live Feed` on the right displays summary metadata, link state, token totals, and chronological prompts, tool calls, results, and replies for the active selection.
 
-Selection links all three panes together, and bronze (`color::ACCENT`) marks only focus and active selection. `Running` uses `StatusTone::Ok`, `Finished` uses `StatusTone::Neutral`, `Died` uses `StatusTone::Error`, and packet categories use `StatusTone::Info` and `StatusTone::Ok`. When a message occurs, its packet moves along the edge over `sternbild_tokens::motion::duration::MOVE_MS` with `sternbild_tokens::motion::easing::STANDARD`. Once all packets finish transit, continuous animation repaints stop.
+Selection links all three panes together, and bronze (`color::ACCENT`) marks only focus and active selection. `Running` uses `StatusTone::Ok`, `Finished` uses `StatusTone::Neutral`, `Died` uses `StatusTone::Error`, and packet categories use `StatusTone::Info` and `StatusTone::Ok`. When a message occurs, its packet moves along the edge over `sternbild_tokens::motion::duration::MOVE_MS` with `sternbild_tokens::motion::easing::STANDARD`. Once all packets and exit fades finish, continuous animation repaints stop.
+
+By default, `Activity` operates as a live map and displays only agents that run now. When an agent exits, the map marks it `Finished` or `Died` and holds it in a recessed exit style for `5 s`. That `5 s` exit notice matches the `EVERY` reconciliation cycle in `astrolabe_engines::agents::limits::ollama`, thus an operator notices short-lived exits across one poll cycle. After `5 s`, `egui::Context::animate_value_with_time` fades the exited agent out over `300 ms` (`egui::style::ScrollAnimation::default().duration.max`) and removes it from the map. If a parent exits while its children run, the parent stays on the map at `egui::Visuals::default().disabled_alpha` (`0.5`) until its descendants finish. Thus the spawn tree stays connected, and edges and packets connect only agents that appear on the map.
+
+The `Show Finished` toggle in the command bar restores all `Finished` and `Died` agents of the active session in memory without persistence. When a selected agent finishes and fades from the live map, `Live Feed` keeps that agent visible until the selection changes.
 
 ## Reference Constants
 
@@ -98,6 +102,9 @@ Every timing, limit, and layout constant in Agent Activity derives from `egui` d
 | Packet easing curve | `[0.2, 0.65, 0.3, 1.0]` | `sternbild_tokens::motion::easing::STANDARD` |
 | Watcher debounce window | `300 ms` | `QUIET` in `crates/astrolabe-engines/src/repos/watch.rs` |
 | Process reconciliation interval | `5 s` | `EVERY` in `crates/astrolabe-engines/src/agents/limits/ollama.rs` |
+| Exit notice hold | `5 s` | `EVERY` in `crates/astrolabe-engines/src/agents/limits/ollama.rs` (one process reconciliation cycle) |
+| Exit fade duration | `300 ms` | `egui::style::ScrollAnimation::default().duration.max` and `sternbild_tokens::motion::duration::MOVE_MS` |
+| Exited ancestor opacity | `0.5` | `egui::Visuals::default().disabled_alpha` |
 | Codex start-time link window | `-1 s` to `+30 s` | POSIX `time_t` 1-second quantum and `MIN_GAP` in `crates/astrolabe-engines/src/agents/engine.rs` |
 | Active age repaint interval | `1 s` | POSIX `time_t` 1-second resolution of `astrolabe_engines::agents::elapsed` |
 | Initial transcript tail window | `512 KiB` | `TAIL` in `crates/astrolabe-engines/src/agents/limits/codex.rs` |
