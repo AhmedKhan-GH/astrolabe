@@ -47,20 +47,28 @@ pub struct RateWindow {
     pub resets_at: Option<f64>,
 }
 
+/// Extracts `(limit_id, epoch_at, rate_limits)` from a Codex `token_count` JSONL line.
+pub fn parse_rate_limit_line(line: &str) -> Option<(String, f64, RateLimits)> {
+    if !line.contains("\"rate_limits\"") {
+        return None;
+    }
+    let rec = serde_json::from_str::<Line>(line).ok()?;
+    let p = rec.payload?;
+    let (Some("token_count"), Some(rl)) = (p.kind.as_deref(), p.rate_limits) else {
+        return None;
+    };
+    let at = rec.timestamp.as_deref().and_then(epoch).unwrap_or(0.0);
+    let id = rl.limit_id.clone().unwrap_or_else(|| "codex".to_owned());
+    Some((id, at, rl))
+}
+
 /// The newest rate-limit snapshot of each limit id, and when it was taken.
 pub fn latest(sessions: &Path) -> BTreeMap<String, (f64, RateLimits)> {
     let mut found: BTreeMap<String, (f64, RateLimits)> = BTreeMap::new();
     for file in newest_rollouts(sessions, NEWEST) {
         let Ok(text) = tail(&file, TAIL) else { continue };
         for line in text.lines() {
-            if !line.contains("\"rate_limits\"") {
-                continue;
-            }
-            let Ok(rec) = serde_json::from_str::<Line>(line) else { continue };
-            let Some(p) = rec.payload else { continue };
-            let (Some("token_count"), Some(rl)) = (p.kind.as_deref(), p.rate_limits) else { continue };
-            let at = rec.timestamp.as_deref().and_then(epoch).unwrap_or(0.0);
-            let id = rl.limit_id.clone().unwrap_or_else(|| "codex".to_owned());
+            let Some((id, at, rl)) = parse_rate_limit_line(line) else { continue };
             if found.get(&id).is_none_or(|(t, _)| at >= *t) {
                 found.insert(id, (at, rl));
             }
@@ -120,7 +128,7 @@ pub fn to_limit(found: &BTreeMap<String, (f64, RateLimits)>, now: f64) -> Limit 
 }
 
 /// The newest rollout files, walking the dated folders from the newest.
-fn newest_rollouts(sessions: &Path, n: usize) -> Vec<PathBuf> {
+pub fn newest_rollouts(sessions: &Path, n: usize) -> Vec<PathBuf> {
     fn sorted_dirs(dir: &Path) -> Vec<PathBuf> {
         let mut v: Vec<PathBuf> = std::fs::read_dir(dir)
             .map(|rd| rd.flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect())
@@ -218,5 +226,37 @@ mod tests {
         std::fs::write(&p, "aaaa\nbbbb\ncc\n").unwrap();
         assert_eq!(tail(&p, 6).unwrap(), "cc\n");
         assert_eq!(tail(&p, 100).unwrap(), "aaaa\nbbbb\ncc\n");
+    }
+
+    #[test]
+    fn parse_rate_limit_line_extracts_token_count_only() {
+        let raw = line("2026-11-15T09:00:00Z", 42.5, 300);
+        let (id, at, rl) = parse_rate_limit_line(&raw).expect("valid token_count line");
+        assert_eq!(id, "codex");
+        assert_eq!(at, epoch("2026-11-15T09:00:00Z").unwrap());
+        assert_eq!(rl.primary.as_ref().and_then(|w| w.used_percent), Some(42.5));
+
+        let non_token = r#"{"timestamp":"2026-11-15T09:00:00Z","type":"event_msg","payload":{"type":"user_message","rate_limits":{"limit_id":"codex"}}}"#;
+        assert_eq!(parse_rate_limit_line(non_token), None);
+
+        let null_rl = r#"{"timestamp":"2026-11-15T09:00:00Z","type":"event_msg","payload":{"type":"token_count","rate_limits":null}}"#;
+        assert_eq!(parse_rate_limit_line(null_rl), None);
+
+        assert_eq!(parse_rate_limit_line("not json"), None);
+    }
+
+    #[test]
+    fn newest_rollouts_filters_non_rollout_files_and_limits_count() {
+        let dir = tempfile::tempdir().unwrap();
+        let day = dir.path().join("2026/11/15");
+        std::fs::create_dir_all(&day).unwrap();
+        std::fs::write(day.join("rollout-one.jsonl"), "{}\n").unwrap();
+        std::fs::write(day.join("rollout-two.jsonl"), "{}\n").unwrap();
+        std::fs::write(day.join("notes.jsonl"), "{}\n").unwrap();
+
+        let got = newest_rollouts(dir.path(), 1);
+        assert_eq!(got.len(), 1);
+        assert!(got[0].file_name().unwrap().to_string_lossy().starts_with("rollout-"));
+        assert_eq!(newest_rollouts(dir.path(), 0), Vec::<PathBuf>::new());
     }
 }
