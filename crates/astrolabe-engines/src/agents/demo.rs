@@ -300,6 +300,7 @@ pub fn demo_data_at(now: f64) -> Shared {
         probe_left: Vec::new(),
         stored_keys,
         settings_error: None,
+        activity: crate::agents::activity::ActivitySnapshot::default(),
     }
 }
 

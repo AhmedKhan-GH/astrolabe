@@ -46,6 +46,7 @@ pub struct Shared {
     pub stored_keys: BTreeSet<Provider>,
     /// The last settings error, such as a Keychain failure.
     pub settings_error: Option<(Provider, String)>,
+    pub activity: super::activity::ActivitySnapshot,
 }
 
 impl Default for Shared {
@@ -63,6 +64,7 @@ impl Default for Shared {
             probe_left: Vec::new(),
             stored_keys: BTreeSet::new(),
             settings_error: None,
+            activity: super::activity::ActivitySnapshot::default(),
         }
     }
 }
@@ -83,6 +85,7 @@ pub enum Cmd {
     SetKey(Provider, String),
     ForgetKey(Provider),
     SignIn(Provider),
+    SetWatchedFiles(Vec<PathBuf>),
 }
 
 /// Where the engine reads and writes.
@@ -500,6 +503,9 @@ fn spawn_command_thread(
                                 pause.lock().unwrap().sign_in_active.remove(&provider);
                             }
                         }
+                    }
+                    Cmd::SetWatchedFiles(files) => {
+                        shared.lock().unwrap().activity.watched_files = files;
                     }
                 }
                 notify();
