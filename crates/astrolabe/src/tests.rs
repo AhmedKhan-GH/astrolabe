@@ -1439,6 +1439,7 @@ fn activity_snapshot_driven_by_synthetic_codex_agy_claude_and_coordination_logs(
     let mut shared = demo_data_at(fixed_now);
     shared.activity = snapshot.clone();
 
+    let live_labels = ["Claude 5100: Running", "Gemini 5200: Running", "Claude 5400: Running"];
     let tree_labels = [
         "Claude 5100: Running",
         "Claude Subagent: Finished",
@@ -1464,10 +1465,23 @@ fn activity_snapshot_driven_by_synthetic_codex_agy_claude_and_coordination_logs(
         h.run_steps(3);
         assert_eq!(h.state().agents.focused_pane, AgentsPane::Activity);
 
+        // Default live map renders only currently running agents and edges between them.
+        for label in live_labels {
+            h.get_by_label(label);
+        }
+        assert!(h.query_by_label("Claude Subagent: Finished").is_none());
+        assert!(h.query_by_label("Codex 5300: Died").is_none());
+        assert!(h.query_by_label("Message: Claude → Codex · Spawn").is_none());
+        h.get_by_label("Message: Gemini → Claude · Watched File");
+
+        // Toggle "Show Finished" to bring back historical session agents and edges in memory.
+        h.get_by_label("Show Finished").click();
+        h.run_steps(2);
+        assert!(h.state().agents.show_finished);
         for label in tree_labels {
             h.get_by_label(label);
         }
-        h.get_by_label("Message: Gemini → Claude · Watched File");
+        h.get_by_label("Message: Claude → Codex · Spawn");
 
         // Click each agent and verify its Live Feed content.
         h.get_by_label("Claude 5100: Running").click();
@@ -1544,6 +1558,8 @@ fn activity_snapshot_driven_by_synthetic_codex_agy_claude_and_coordination_logs(
         h.run_steps(3);
         h.get_by_label("Activity").click();
         h.run_steps(3);
+        h.get_by_label("Show Finished").click();
+        h.run_steps(2);
 
         let tree_head = h.get_by_label("Spawn Tree").rect();
         let flow_head = h.get_by_label("Message Flow").rect();
@@ -1648,4 +1664,588 @@ fn activity_snapshot_driven_by_synthetic_codex_agy_claude_and_coordination_logs(
         rgba.pixels().any(|p| p.0[3] > 0 && (p.0[0] != 0 || p.0[1] != 0 || p.0[2] != 0)),
         "rendered agent-activity.png must contain non-blank RGBA pixels"
     );
+}
+
+#[test]
+fn activity_live_map_spawn_exit_fade_parent_dimming_pinned_feed_and_show_finished_toggle() {
+    use std::fs::OpenOptions;
+    use std::io::Write;
+
+    use astrolabe_engines::agents::activity::{
+        ActivityEnv, ActivityPipeline,
+        link::{ProcOpenFile, ProcOpenFiles, encode_claude_project_dir},
+        process::{ObservedProcess, ProcEvent, ProcExit},
+    };
+    use astrolabe_engines::agents::{AgentId, Engine, demo_data_at, limits::codex};
+    use serde_json::json;
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let home = root.join("home");
+    let tmp = root.join("tmp");
+    let workspace = root.join("workspace/live-map");
+    let snap_dir = root.join("snapshots");
+
+    let encoded_ws = encode_claude_project_dir(workspace.to_str().unwrap());
+    let claude_session = home.join(".claude/projects").join(&encoded_ws).join("ses-6100.jsonl");
+    let claude_pid_meta = home.join(".claude/sessions/6100.json");
+    let agy_log = workspace.join("scratch/workers/w-6200.log");
+    let agy_presence = home.join(".gemini/antigravity-cli/presence/conv-6200.lock");
+    let codex_rollout = home.join(".codex/sessions/2026/12/08/rollout-2026-12-08T18-00-02-c6300.jsonl");
+    let board_path = workspace.join("scratch/LIVE_BOARD.md");
+
+    for parent in [
+        &workspace,
+        &snap_dir,
+        claude_session.parent().unwrap(),
+        claude_pid_meta.parent().unwrap(),
+        agy_log.parent().unwrap(),
+        agy_presence.parent().unwrap(),
+        codex_rollout.parent().unwrap(),
+        board_path.parent().unwrap(),
+    ] {
+        std::fs::create_dir_all(parent).unwrap();
+    }
+
+    let t0 = codex::epoch("2026-12-08T18:00:00Z").unwrap();
+    std::fs::write(
+        &claude_pid_meta,
+        json!({
+            "pid": 6100,
+            "sessionId": "ses-6100",
+            "cwd": workspace.to_string_lossy(),
+            "startedAt": "2026-12-08T18:00:00Z",
+        })
+        .to_string(),
+    )
+    .unwrap();
+    std::fs::write(
+        &claude_session,
+        format!(
+            "{}\n{}\n",
+            json!({
+                "type": "user",
+                "timestamp": "2026-12-08T18:00:00Z",
+                "sessionId": "ses-6100",
+                "cwd": workspace.to_string_lossy(),
+                "message": { "role": "user", "content": "Coordinate live map workers" }
+            }),
+            json!({
+                "type": "assistant",
+                "timestamp": "2026-12-08T18:00:01Z",
+                "sessionId": "ses-6100",
+                "cwd": workspace.to_string_lossy(),
+                "message": {
+                    "id": "m-6100-1",
+                    "model": "claude-opus-4-6",
+                    "usage": { "input_tokens": 1200, "output_tokens": 90 },
+                    "content": [{ "type": "text", "text": "Dispatched Gemini and Codex workers." }]
+                }
+            })
+        ),
+    )
+    .unwrap();
+
+    std::fs::write(&agy_presence, "{}").unwrap();
+    std::fs::write(
+        &agy_log,
+        format!(
+            "{}\n{}\n{}\n",
+            json!({
+                "event": "init",
+                "timestamp": "2026-12-08T18:00:01Z",
+                "init": {
+                    "conversation_id": "conv-6200",
+                    "model": "gemini-4-neon-xhigh",
+                    "cwd": workspace.to_string_lossy()
+                }
+            }),
+            json!({
+                "event": "step_update",
+                "timestamp": "2026-12-08T18:00:02Z",
+                "step_update": {
+                    "step_index": 0,
+                    "step_type": "user_input",
+                    "text": "Stream live reader verification"
+                }
+            }),
+            json!({
+                "event": "step_update",
+                "timestamp": "2026-12-08T18:00:02Z",
+                "step_update": {
+                    "step_index": 1,
+                    "step_type": "tool",
+                    "tool_name": "write_file",
+                    "state": "ACTIVE",
+                    "tool_info": {
+                        "name": "write_file",
+                        "parameters": {
+                            "Path": board_path.to_string_lossy(),
+                            "Content": "w-6200: streaming ok\n"
+                        }
+                    }
+                }
+            })
+        ),
+    )
+    .unwrap();
+
+    std::fs::write(
+        &codex_rollout,
+        format!(
+            "{}\n{}\n{}\n{}\n",
+            json!({
+                "timestamp": "2026-12-08T18:00:02Z",
+                "type": "session_meta",
+                "payload": {
+                    "id": "c6300",
+                    "cwd": workspace.to_string_lossy(),
+                    "timestamp": "2026-12-08T18:00:02Z"
+                }
+            }),
+            json!({
+                "timestamp": "2026-12-08T18:00:02Z",
+                "type": "turn_context",
+                "payload": { "cwd": workspace.to_string_lossy(), "model": "gpt-5.4" }
+            }),
+            json!({
+                "timestamp": "2026-12-08T18:00:02Z",
+                "type": "response_item",
+                "payload": {
+                    "type": "message",
+                    "role": "user",
+                    "content": [{ "type": "input_text", "text": "Check exit fade timing" }]
+                }
+            }),
+            json!({
+                "timestamp": "2026-12-08T18:00:03Z",
+                "type": "response_item",
+                "payload": {
+                    "type": "function_call_output",
+                    "call_id": "call-6300",
+                    "output": "exit code 1: synthetic check failed"
+                }
+            })
+        ),
+    )
+    .unwrap();
+    std::fs::write(&board_path, "boot\n").unwrap();
+
+    let open_lookup = |pid: u32| -> ProcOpenFiles {
+        match pid {
+            6100 => ProcOpenFiles {
+                cwd: Some(workspace.clone()),
+                files: vec![
+                    ProcOpenFile { fd: 4, path: claude_session.clone(), readable: true, writable: true },
+                    ProcOpenFile { fd: 5, path: board_path.clone(), readable: true, writable: false },
+                ],
+            },
+            6200 => ProcOpenFiles {
+                cwd: Some(workspace.clone()),
+                files: vec![
+                    ProcOpenFile { fd: 1, path: agy_log.clone(), readable: false, writable: true },
+                    ProcOpenFile { fd: 9, path: agy_presence.clone(), readable: true, writable: true },
+                ],
+            },
+            6300 => ProcOpenFiles {
+                cwd: Some(workspace.clone()),
+                files: vec![ProcOpenFile { fd: 6, path: codex_rollout.clone(), readable: true, writable: true }],
+            },
+            _ => ProcOpenFiles::default(),
+        }
+    };
+
+    let env = ActivityEnv {
+        home: home.clone(),
+        probe_dir: root.join("probe"),
+        signin_dir: root.join("signin"),
+        tmp_roots: vec![tmp.clone()],
+        settings_file: None,
+    };
+    let mut pipeline = ActivityPipeline::new(env, true);
+    pipeline.set_watched_files(vec![board_path.clone()], true);
+    pipeline.poll_files_with(open_lookup, t0);
+    pipeline.ingest_processes(
+        vec![
+            ProcEvent::Upsert(ObservedProcess {
+                pid: 6100,
+                ppid: Some(1),
+                exe: Some(PathBuf::from("/opt/synthetic/bin/claude")),
+                args: vec!["claude".into()],
+                cwd: Some(workspace.clone()),
+                started_at: t0,
+            }),
+            ProcEvent::Upsert(ObservedProcess {
+                pid: 6200,
+                ppid: Some(6100),
+                exe: Some(PathBuf::from("/opt/synthetic/bin/agy")),
+                args: vec![
+                    "agy".into(),
+                    "--model".into(),
+                    "gemini-4-neon-xhigh".into(),
+                    "-p".into(),
+                    "Stream live reader verification".into(),
+                ],
+                cwd: Some(workspace.clone()),
+                started_at: t0 + 1.0,
+            }),
+            ProcEvent::Upsert(ObservedProcess {
+                pid: 6300,
+                ppid: Some(6100),
+                exe: Some(PathBuf::from("/opt/synthetic/bin/codex")),
+                args: vec![
+                    "codex".into(),
+                    "exec".into(),
+                    "-m".into(),
+                    "gpt-5.4".into(),
+                    "-C".into(),
+                    workspace.to_string_lossy().into_owned(),
+                    "Check exit fade timing".into(),
+                ],
+                cwd: Some(workspace.clone()),
+                started_at: t0 + 2.0,
+            }),
+        ],
+        open_lookup,
+        t0 + 2.1,
+    );
+    {
+        let mut f = OpenOptions::new().append(true).open(&board_path).unwrap();
+        writeln!(f, "w-6200: streaming ok").unwrap();
+    }
+    pipeline.poll_files_with(open_lookup, t0 + 2.1);
+
+    let spawn_snap = pipeline.snapshot();
+    assert_eq!(spawn_snap.agents.len(), 3);
+    assert_eq!(spawn_snap.running_count(), 3);
+    let codex_id: AgentId = spawn_snap.agents.iter().find(|a| a.pid == Some(6300)).unwrap().id.clone();
+    let gemini_id: AgentId = spawn_snap.agents.iter().find(|a| a.pid == Some(6200)).unwrap().id.clone();
+    let claude_id: AgentId = spawn_snap.agents.iter().find(|a| a.pid == Some(6100)).unwrap().id.clone();
+
+    let mut base_shared = demo_data_at(t0 + 2.2);
+    base_shared.activity = spawn_snap.clone();
+    let engine = Engine::fixed(base_shared);
+    let shared_arc = engine.shared.clone();
+
+    let mut h = Harness::builder()
+        .with_size(vec2(1440.0, 900.0))
+        .with_pixels_per_point(1.0)
+        .with_step_dt(0.1)
+        .wgpu()
+        .build_eframe(move |cc| {
+            let repos = ReposPanel::demo(&cc.egui_ctx);
+            let mut agents = AgentsPanel::with_engine(&cc.egui_ctx, engine, true, Some(t0 + 2.2));
+            agents.focused_pane = AgentsPane::Activity;
+            AstrolabeApp::with_panels(cc, Panel::Agents, repos, agents)
+        });
+    h.run_steps(2);
+
+    // 1. Spawn phase: all 3 running agents, connected edges, and messages render on the live map.
+    h.get_by_label("Claude 6100: Running");
+    h.get_by_label("Gemini 6200: Running");
+    h.get_by_label("Codex 6300: Running");
+    h.get_by_label("Graph node: Codex 6300: Running");
+    h.get_by_label("Message: Claude → Codex · Spawn");
+    h.get_by_label("Message: Gemini → Claude · Watched File");
+
+    // Select Codex 6300 before it exits so we verify Live Feed pinning across exit and fade-out.
+    h.get_by_label("Codex 6300: Running").click();
+    h.run_steps(2);
+    assert_eq!(h.state().agents.selected_agent.as_ref(), Some(&codex_id));
+    h.get_by_label("Prompt: Check exit fade timing");
+    let img_spawn = h.render().expect("wgpu render spawn phase");
+    img_spawn.save(snap_dir.join("01-spawn.png")).unwrap();
+
+    // 2. Exit notice phase: Codex 6300 exits (Died) at t0 + 4.0; at t0 + 5.0 (< 5.0 s notice) it stays visible in Died style.
+    let t_codex_exit = t0 + 4.0;
+    pipeline.ingest_processes(
+        vec![ProcEvent::Exited { pid: 6300, exit: ProcExit::Failed(1), at: t_codex_exit }],
+        open_lookup,
+        t_codex_exit,
+    );
+    shared_arc.lock().unwrap().activity = pipeline.snapshot();
+    h.state_mut().agents.fixed_now = Some(t_codex_exit + 1.0);
+    h.step();
+
+    h.get_by_label("Codex 6300: Died");
+    h.get_by_label("Graph node: Codex 6300: Died");
+    h.get_by_label("Message: Claude → Codex · Spawn");
+    {
+        let (rows, rem) = h.state().agents.visible_activity_rows(&h.ctx, t_codex_exit + 1.0);
+        let codex_row = rows
+            .iter()
+            .find(|r| h.state().agents.shared.activity.agents[r.agent_idx].id == codex_id)
+            .expect("Codex visible during 5 s exit notice");
+        assert!((codex_row.opacity - 1.0).abs() < 1e-6);
+        assert!(rem.is_some_and(|r| (r - 4.0).abs() < 1e-6));
+    }
+    let img_notice = h.render().expect("wgpu render exit notice phase");
+    img_notice.save(snap_dir.join("02-exit-notice.png")).unwrap();
+    assert_ne!(img_spawn.as_raw(), img_notice.as_raw());
+
+    // 3. Fade phase: at t_codex_exit + 5.1 (>= 5.0 s notice), egui fades Codex 1.0 -> 0.0 over 0.3 s, then removes it.
+    let t_fade = t_codex_exit + 5.1;
+    h.state_mut().agents.fixed_now = Some(t_fade);
+    h.step(); // dt = 0.1 s -> mid-fade (0.0 < opacity < 1.0)
+    {
+        let (rows, _) = h.state().agents.visible_activity_rows(&h.ctx, t_fade);
+        let codex_row = rows
+            .iter()
+            .find(|r| h.state().agents.shared.activity.agents[r.agent_idx].id == codex_id)
+            .expect("Codex still present mid-fade");
+        assert!(
+            codex_row.opacity > 0.0 && codex_row.opacity < 1.0,
+            "expected mid-fade opacity in (0.0, 1.0), got {}",
+            codex_row.opacity
+        );
+    }
+    h.get_by_label("Codex 6300: Died");
+    let img_mid_fade = h.render().expect("wgpu render mid-fade phase");
+    img_mid_fade.save(snap_dir.join("03-mid-fade.png")).unwrap();
+    assert_ne!(img_notice.as_raw(), img_mid_fade.as_raw());
+
+    // Advance remaining animation frames (>= 0.3 s total) so fade settles to 0.0 and removes Codex from map.
+    h.run_steps(5);
+    assert!(h.query_by_label("Codex 6300: Died").is_none());
+    assert!(h.query_by_label("Graph node: Codex 6300: Died").is_none());
+    assert!(
+        h.query_by_label("Message: Claude → Codex · Spawn").is_none(),
+        "edges and messages to off-map agents must not appear on the live map"
+    );
+    let img_post_fade = h.render().expect("wgpu render post-fade phase");
+    img_post_fade.save(snap_dir.join("04-post-fade.png")).unwrap();
+    assert_ne!(img_mid_fade.as_raw(), img_post_fade.as_raw());
+
+    // 4. Pinned Live Feed: Codex remains selected and its Live Feed stays readable until selection changes.
+    assert_eq!(h.state().agents.selected_agent.as_ref(), Some(&codex_id));
+    h.get_by_label("Prompt: Check exit fade timing");
+
+    h.get_by_label("Gemini 6200: Running").click();
+    h.run_steps(2);
+    assert_eq!(h.state().agents.selected_agent.as_ref(), Some(&gemini_id));
+    h.get_by_label("Prompt: Stream live reader verification");
+
+    // 5. Exited parent with running child: Claude 6100 exits cleanly while Gemini 6200 continues running.
+    // Even 20 s after Claude exits, Claude stays on the map dimmed at 0.5 so the tree and edges stay connected.
+    let t_parent_exit = t0 + 12.0;
+    pipeline.ingest_processes(
+        vec![ProcEvent::Exited { pid: 6100, exit: ProcExit::Clean, at: t_parent_exit }],
+        open_lookup,
+        t_parent_exit,
+    );
+    shared_arc.lock().unwrap().activity = pipeline.snapshot();
+    h.state_mut().agents.fixed_now = Some(t_parent_exit + 20.0);
+    h.run_steps(6);
+
+    h.get_by_label("Claude 6100: Finished");
+    h.get_by_label("Graph node: Claude 6100: Finished");
+    h.get_by_label("Gemini 6200: Running");
+    h.get_by_label("Message: Gemini → Claude · Watched File");
+    {
+        let (rows, _) = h.state().agents.visible_activity_rows(&h.ctx, t_parent_exit + 20.0);
+        let parent_row = rows
+            .iter()
+            .find(|r| h.state().agents.shared.activity.agents[r.agent_idx].id == claude_id)
+            .expect("exited parent retained while child runs");
+        let child_row = rows
+            .iter()
+            .find(|r| h.state().agents.shared.activity.agents[r.agent_idx].id == gemini_id)
+            .expect("running child visible");
+        assert!(
+            (parent_row.opacity - 0.5).abs() < 1e-6,
+            "exited parent opacity expected 0.5 (disabled_alpha), got {}",
+            parent_row.opacity
+        );
+        assert!((child_row.opacity - 1.0).abs() < 1e-6);
+    }
+    let img_dimmed = h.render().expect("wgpu render dimmed parent phase");
+    img_dimmed.save(snap_dir.join("05-dimmed-parent.png")).unwrap();
+
+    // Now Gemini 6200 finishes too; after its 5 s notice + 0.3 s fade, both parent and child leave the live map.
+    let t_child_exit = t_parent_exit + 25.0;
+    pipeline.ingest_processes(
+        vec![ProcEvent::Exited { pid: 6200, exit: ProcExit::Clean, at: t_child_exit }],
+        open_lookup,
+        t_child_exit,
+    );
+    shared_arc.lock().unwrap().activity = pipeline.snapshot();
+    h.state_mut().agents.fixed_now = Some(t_child_exit + 10.0);
+    h.run_steps(6);
+
+    assert!(h.query_by_label("Claude 6100: Finished").is_none());
+    assert!(h.query_by_label("Gemini 6200: Finished").is_none());
+    assert!(h.query_by_label("Codex 6300: Died").is_none());
+    assert_eq!(h.query_all_by_label("No Active Agents").count(), 2);
+    // Selected Gemini 6200's Live Feed remains available even when the live map is empty.
+    assert_eq!(h.state().agents.selected_agent.as_ref(), Some(&gemini_id));
+    h.get_by_label("Prompt: Stream live reader verification");
+    let img_empty = h.render().expect("wgpu render empty live map phase");
+    img_empty.save(snap_dir.join("06-after-fade.png")).unwrap();
+    assert_ne!(img_dimmed.as_raw(), img_empty.as_raw());
+
+    // 6. "Show Finished" toggle brings back all finished/died agents of this session in memory.
+    h.get_by_label("Show Finished").click();
+    h.run_steps(2);
+    assert!(h.state().agents.show_finished);
+    h.get_by_label("Claude 6100: Finished");
+    h.get_by_label("Gemini 6200: Finished");
+    h.get_by_label("Codex 6300: Died");
+    h.get_by_label("Message: Claude → Codex · Spawn");
+    h.get_by_label("Message: Gemini → Claude · Watched File");
+    let img_toggled = h.render().expect("wgpu render Show Finished toggle phase");
+    img_toggled.save(snap_dir.join("07-show-finished.png")).unwrap();
+    assert_ne!(img_empty.as_raw(), img_toggled.as_raw());
+    assert_ne!(img_dimmed.as_raw(), img_toggled.as_raw());
+
+    // Toggling "Show Finished" OFF returns immediately to the empty live map.
+    h.get_by_label("Show Finished").click();
+    h.run_steps(2);
+    assert!(!h.state().agents.show_finished);
+    assert_eq!(h.query_all_by_label("No Active Agents").count(), 2);
+}
+
+#[test]
+fn bundle_signing_one_time_adhoc_popup_xcode_steps_settings_entry_resign_and_relaunch() {
+    use std::sync::Arc;
+
+    use astrolabe_engines::agents::{
+        DEMO_NOW_SECS, Engine, demo_data,
+        signing::{
+            MemorySigningBackend, MemorySigningState, SignatureStatus, SigningConfig, SigningIdentity, load_config,
+        },
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    let config_path = dir.path().join("signing.toml");
+    let bundle_path = dir.path().join("Applications/Astrolabe.app");
+    std::fs::create_dir_all(&bundle_path).unwrap();
+
+    // 1. First ad-hoc launch with zero installed certificates shows the one-time popup and Xcode steps.
+    {
+        let backend = Arc::new(MemorySigningBackend::new(
+            MemorySigningState {
+                bundle_path: Some(bundle_path.clone()),
+                signature: SignatureStatus::AdHoc,
+                identities: Vec::new(),
+                identities_error: None,
+                config: SigningConfig::default(),
+                signed_calls: Vec::new(),
+                relaunched: Vec::new(),
+                resign_error: None,
+            },
+            Some(config_path.clone()),
+        ));
+        let backend_mount = backend.clone();
+        let mut h = Harness::builder().with_size(vec2(1440.0, 900.0)).with_pixels_per_point(1.0).build_eframe(
+            move |cc| {
+                let repos = ReposPanel::demo(&cc.egui_ctx);
+                let agents = AgentsPanel::with_signing_backend(
+                    &cc.egui_ctx,
+                    Engine::fixed(demo_data()),
+                    true,
+                    Some(DEMO_NOW_SECS),
+                    backend_mount,
+                );
+                AstrolabeApp::with_panels(cc, Panel::Repos, repos, agents)
+            },
+        );
+        h.run_steps(3);
+
+        assert!(h.state().agents.signing.open, "one-time popup must open automatically on first ad-hoc launch");
+        h.get_by_label("Ad-Hoc Signed");
+        h.get_by_label("No valid code-signing identities found");
+        h.get_by_label("1. Open Xcode and choose Xcode > Settings.");
+        h.get_by_label("2. Select Accounts, pick your Apple Account, and click Manage Certificates.");
+        h.get_by_label("3. Click + to create an Apple Development certificate, then click Refresh.");
+        h.get_by_label("Astrolabe never creates or imports certificates.");
+
+        let sign_btn = h.get_by_role_and_label(Role::Button, "Sign Bundle");
+        assert!(sign_btn.accesskit_node().is_disabled(), "Sign Bundle must be disabled when 0 identities exist");
+
+        h.get_by_role_and_label(Role::Button, "Close").click();
+        h.run_steps(2);
+        assert!(!h.state().agents.signing.open);
+        assert!(load_config(&config_path).adhoc_prompt_shown, "one-time prompt marker must persist to signing.toml");
+    }
+
+    // 2. Second ad-hoc launch does NOT reopen the popup automatically; Settings -> Bundle Signing reopens it.
+    let alpha = SigningIdentity {
+        fingerprint: "1111111111222222222233333333334444444444".into(),
+        name: "Apple Development: Synthetic Alpha (TEAM111111)".into(),
+    };
+    let beta = SigningIdentity {
+        fingerprint: "AAAAAAAAAABBBBBBBBBBCCCCCCCCCCDDDDDDDDDD".into(),
+        name: "Apple Development: Synthetic Beta (TEAM222222)".into(),
+    };
+    let backend = Arc::new(MemorySigningBackend::new(
+        MemorySigningState {
+            bundle_path: Some(bundle_path.clone()),
+            signature: SignatureStatus::AdHoc,
+            identities: Vec::new(),
+            identities_error: None,
+            config: SigningConfig::default(),
+            signed_calls: Vec::new(),
+            relaunched: Vec::new(),
+            resign_error: None,
+        },
+        Some(config_path.clone()),
+    ));
+    let backend_mount = backend.clone();
+    let mut h = Harness::builder().with_size(vec2(1440.0, 900.0)).with_pixels_per_point(1.0).build_eframe(move |cc| {
+        let repos = ReposPanel::demo(&cc.egui_ctx);
+        let agents = AgentsPanel::with_signing_backend(
+            &cc.egui_ctx,
+            Engine::fixed(demo_data()),
+            true,
+            Some(DEMO_NOW_SECS),
+            backend_mount,
+        );
+        AstrolabeApp::with_panels(cc, Panel::Agents, repos, agents)
+    });
+    h.run_steps(3);
+    assert!(!h.state().agents.signing.open, "second ad-hoc launch must not nag with popup again");
+
+    // Open Settings and click the Bundle Signing entry.
+    h.get_by_label("Settings").click();
+    h.run_steps(3);
+    assert!(h.state().agents.settings_open);
+    h.get_by_label("Ad-Hoc Signed");
+    h.get_by_role_and_label(Role::Button, "Bundle Signing").click();
+    h.run_steps(3);
+    assert!(!h.state().agents.settings_open);
+    assert!(h.state().agents.signing.open);
+
+    // Simulate creating the Apple Development certificate in Xcode, then clicking Refresh.
+    backend.update(|s| {
+        s.identities = vec![alpha.clone(), beta.clone()];
+    });
+    h.get_by_role_and_label(Role::Button, "Refresh").click();
+    h.run_steps(2);
+
+    h.get_by_label(&alpha.name);
+    h.get_by_label(&beta.name).click();
+    h.run_steps(2);
+    assert_eq!(h.state().agents.signing.selected_fingerprint.as_deref(), Some(beta.fingerprint.as_str()));
+
+    // Pick identity -> re-signs installed bundle, saves choice in signing.toml, and offers Relaunch Now.
+    h.get_by_role_and_label(Role::Button, "Sign Bundle").click();
+    h.run_steps(3);
+    assert!(h.state().agents.signing.signed_relaunch_ready);
+    h.get_by_label("Identity Signed");
+
+    let saved = load_config(&config_path);
+    assert_eq!(saved.identity.as_deref(), Some(beta.fingerprint.as_str()));
+    assert_eq!(saved.identity_name.as_deref(), Some(beta.name.as_str()));
+    assert!(saved.adhoc_prompt_shown);
+    backend.inspect(|s| {
+        assert_eq!(s.signed_calls, vec![(bundle_path.clone(), beta.clone())]);
+        assert!(s.relaunched.is_empty());
+    });
+
+    h.get_by_role_and_label(Role::Button, "Relaunch Now").click();
+    h.run_steps(2);
+    assert!(!h.state().agents.signing.open);
+    backend.inspect(|s| {
+        assert_eq!(s.relaunched, vec![bundle_path.clone()]);
+    });
 }

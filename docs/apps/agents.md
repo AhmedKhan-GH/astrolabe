@@ -14,11 +14,12 @@ The Agents panel displays the command bar, sidebar navigation, `Account Limits`,
 
 The Agents panel uses the shared shell with a three-pane overview and an `Activity` view. `Account Limits` (`⌘1`) sits on the top left and shows a `<read> OF 13` count. `Accounts` (`⌘2`) sits on the top right and shows a `<signed_in> SIGNED IN` count. `Ollama` (`⌘3`) spans the bottom and shows installed and loaded model counts.
 
-Sidebar items under `Sections` focus any overview pane or switch to `Activity` (`⌘4`). Under `Credentials`, `Stored Keys` opens the `Settings` modal. When `Activity` is active, `Watched Files` in the command bar opens the `Watched Coordination Files` modal.
+Sidebar items under `Sections` focus any overview pane or switch to `Activity` (`⌘4`). Under `Credentials`, `Stored Keys` opens the `Settings` modal. When `Activity` is active, `Show Finished` toggles completed session agents in memory, and `Watched Files` opens the `Watched Coordination Files` modal.
 
 | Area | Control | Action |
 |---|---|---|
 | Command Bar | `Check Now` | Wake active live sources whose last check occurred at least 30 seconds ago. |
+| Command Bar | `Show Finished` | Toggle `Finished` and `Died` session agents on the `Activity` map in memory. |
 | Command Bar | `Watched Files` | Open the `Watched Coordination Files` modal when `Activity` is active. |
 | Sidebar Rail | `Account Limits`, `Accounts`, `Ollama Models` | Focus the target pane and show OK, signed-in, or installed counts. |
 | Sidebar Rail | `Activity` (`⌘4`) | Switch the workspace to the three-pane `Activity` view. |
@@ -115,9 +116,9 @@ Installed models appear in a sorted table with loaded models first and alphabeti
 
 The `Activity` view displays `Spawn Tree`, `Message Flow`, and `Live Feed` in three proportional panes.
 
-`Activity` observes local Codex, Gemini (`agy`), Claude Code, and Claude subagent processes in memory without a daemon or database. Observation stays strictly read-only because Astrolabe never writes to or signals any local agent process or session file. `Spawn Tree` on the left arranges observed processes in parent-child order with provider icons, model names, status chips, and elapsed ages. Each process shows `Running` while active, `Finished` on exit code zero, or `Died` on a non-zero exit or signal. When session evidence is absent or ambiguous, Astrolabe marks the agent `Unlinked` and never guesses a transcript.
+`Activity` observes local Codex, Gemini (`agy`), Claude Code, and Claude subagent processes in memory without a daemon or database. Observation stays strictly read-only because Astrolabe never writes to or signals any local agent process or session file. By default, the live map shows only active `Running` agents and dims exited parents at `0.5` opacity while their children run. When an agent exits, it shows `Finished` or `Died` for `5 s` and then fades out over `300 ms`. `Show Finished` restores completed agents of the current session in memory without persistence. When session evidence is absent or ambiguous, Astrolabe marks the agent `Unlinked` and never guesses a transcript.
 
-`Message Flow` in the middle draws directed edges for spawn prompts and watched coordination files. A packet moves from sender to receiver along an edge when a spawn prompt or watched-file message occurs. `Live Feed` on the right shows link status, token totals, and chronological prompts, tool calls, results, and replies for the selected agent. Selection links all three panes together, and bronze marks only focus and active selection.
+`Message Flow` in the middle draws directed edges and packets only between agents that appear on the map. A packet moves from sender to receiver along an edge when a spawn prompt or watched-file message occurs. `Live Feed` on the right shows link status, token totals, and chronological prompts, tool calls, results, and replies for the selected agent. If the selected agent finishes and fades off the map, `Live Feed` stays pinned to that agent until the selection changes. Selection links all three panes together, and bronze marks only focus and active selection.
 
 Users configure watched coordination paths through `Watched Files` to open the `Watched Coordination Files` modal. Live mode saves only that path list in `~/Library/Application Support/Astrolabe/agents/activity.toml`, while `--demo` mode keeps the list in memory. Astrolabe keeps all process records, feed items, and message records strictly in memory and drops them on exit. [Agent Activity](../architecture/agent-activity.md) describes the process watcher, transcript readers, session linker, and data shapes in detail.
 
@@ -136,6 +137,10 @@ The modal displays a `Key Stored` or `No Key` chip and masks characters in a pas
 | `Xiaomi / MiMo` | `xiaomi-token-plan` | Overrides MiMo Code auth (`tp-` key) | `Region` (`China`, `Europe`, `Singapore`). |
 
 Xiaomi / MiMo stores the selected region and API key together as one Keychain JSON record. Thus a regional key always routes to its chosen gateway.
+
+When no Z.ai Coding Plan key is stored, Astrolabe reads the encrypted ZCode sign-in at most once per launch and keeps it in memory. A stored Z.ai Coding Plan key in Settings always takes precedence and skips ZCode Keychain access.
+
+When Astrolabe starts with an ad-hoc signature, a one-time `Bundle Signing` dialog explains why macOS repeats Keychain prompts after rebuilds. The dialog lists valid identities from `security find-identity -v -p codesigning`, or shows the Xcode certificate steps (`Settings`, `Accounts`, `Manage Certificates`) when none exist. After a selection, Astrolabe signs its bundle with `codesign --options runtime`, saves the identity in `~/Library/Application Support/Astrolabe/signing.toml`, and offers a relaunch. Users can reopen `Bundle Signing` at any time from `Settings`, and Astrolabe never creates or imports certificates.
 
 ## Demo Mode
 

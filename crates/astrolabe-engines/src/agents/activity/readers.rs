@@ -11,26 +11,121 @@ use crate::agents::activity::model::{AgentKind, FeedItem, FeedKind, TokenUsage};
 use crate::agents::limits::codex::{self, RateLimits};
 
 /// Stateful byte-offset tailer that yields only newline-terminated lines.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct LineTailer {
     offset: u64,
+    initial_tail_bytes: Option<u64>,
+    bootstrapped: bool,
+    skip_partial_line: bool,
+}
+
+impl Default for LineTailer {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+fn decode_single_line(bytes: &[u8]) -> String {
+    let line = String::from_utf8_lossy(bytes);
+    line.strip_suffix('\r').unwrap_or(&line).to_owned()
+}
+
+fn split_complete_lines(bytes: &[u8]) -> Vec<String> {
+    let text = String::from_utf8_lossy(bytes);
+    text.split('\n')
+        .map(|line| line.strip_suffix('\r').unwrap_or(line).to_owned())
+        .collect()
 }
 
 impl LineTailer {
     /// Creates a tailer positioned at byte offset 0.
     pub fn new() -> Self {
-        Self { offset: 0 }
+        Self {
+            offset: 0,
+            initial_tail_bytes: None,
+            bootstrapped: true,
+            skip_partial_line: false,
+        }
+    }
+
+    /// Creates a tailer that bounds its initial attach on files larger than
+    /// `max_bytes` to the first header line at offset 0 plus whole lines within
+    /// the last `max_bytes`, then tails all subsequent writes incrementally.
+    pub fn with_initial_tail(max_bytes: u64) -> Self {
+        Self {
+            offset: 0,
+            initial_tail_bytes: Some(max_bytes),
+            bootstrapped: false,
+            skip_partial_line: false,
+        }
     }
 
     /// Creates a tailer positioned at the current byte length of `path`, or 0 if unavailable.
     pub fn at_end(path: &Path) -> Self {
         let offset = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
-        Self { offset }
+        Self {
+            offset,
+            initial_tail_bytes: None,
+            bootstrapped: true,
+            skip_partial_line: false,
+        }
     }
 
     /// Current consumed byte offset.
     pub fn offset(&self) -> u64 {
         self.offset
+    }
+
+    fn bootstrap_large_file(
+        &mut self,
+        file: &mut File,
+        len: u64,
+        max_tail: u64,
+    ) -> std::io::Result<Vec<String>> {
+        file.seek(SeekFrom::Start(0))?;
+        let mut head_buf = Vec::with_capacity(max_tail as usize);
+        file.take(max_tail).read_to_end(&mut head_buf)?;
+        let (head_end, head_line) = match head_buf.iter().position(|&b| b == b'\n') {
+            Some(nl) => ((nl + 1) as u64, Some(decode_single_line(&head_buf[..nl]))),
+            None => (0, None),
+        };
+
+        let raw_tail_seek = len.saturating_sub(max_tail);
+        let tail_seek = raw_tail_seek.max(head_end);
+        let aligned_at_line_start = tail_seek == head_end && head_end > 0;
+
+        file.seek(SeekFrom::Start(tail_seek))?;
+        let mut tail_buf = Vec::with_capacity((len - tail_seek) as usize);
+        file.read_to_end(&mut tail_buf)?;
+
+        let mut out: Vec<String> = head_line.into_iter().collect();
+        if aligned_at_line_start {
+            if let Some(last_nl) = tail_buf.iter().rposition(|&b| b == b'\n') {
+                self.offset = tail_seek + (last_nl + 1) as u64;
+                out.extend(split_complete_lines(&tail_buf[..last_nl]));
+            } else {
+                self.offset = tail_seek;
+            }
+            return Ok(out);
+        }
+
+        match tail_buf.iter().position(|&b| b == b'\n') {
+            Some(first_nl) => {
+                let whole_start = tail_seek + (first_nl + 1) as u64;
+                let rest = &tail_buf[first_nl + 1..];
+                if let Some(last_nl) = rest.iter().rposition(|&b| b == b'\n') {
+                    self.offset = whole_start + (last_nl + 1) as u64;
+                    out.extend(split_complete_lines(&rest[..last_nl]));
+                } else {
+                    self.offset = whole_start;
+                }
+            }
+            None => {
+                self.offset = len;
+                self.skip_partial_line = true;
+            }
+        }
+        Ok(out)
     }
 
     /// Reads newly appended complete lines from `path`, resetting to 0 on truncation.
@@ -42,6 +137,18 @@ impl LineTailer {
         let len = file.metadata()?.len();
         if len < self.offset {
             self.offset = 0;
+            self.skip_partial_line = false;
+            if self.initial_tail_bytes.is_some() {
+                self.bootstrapped = false;
+            }
+        }
+        if !self.bootstrapped {
+            self.bootstrapped = true;
+            if let Some(max_tail) = self.initial_tail_bytes
+                && len > max_tail
+            {
+                return self.bootstrap_large_file(&mut file, len, max_tail);
+            }
         }
         if len == self.offset {
             return Ok(Vec::new());
@@ -49,16 +156,25 @@ impl LineTailer {
         file.seek(SeekFrom::Start(self.offset))?;
         let mut buf = Vec::with_capacity((len - self.offset) as usize);
         file.read_to_end(&mut buf)?;
+        if self.skip_partial_line {
+            let Some(first_nl) = buf.iter().position(|&b| b == b'\n') else {
+                self.offset += buf.len() as u64;
+                return Ok(Vec::new());
+            };
+            self.offset += (first_nl + 1) as u64;
+            self.skip_partial_line = false;
+            let rest = &buf[first_nl + 1..];
+            let Some(last_nl) = rest.iter().rposition(|&b| b == b'\n') else {
+                return Ok(Vec::new());
+            };
+            self.offset += (last_nl + 1) as u64;
+            return Ok(split_complete_lines(&rest[..last_nl]));
+        }
         let Some(last_nl) = buf.iter().rposition(|&b| b == b'\n') else {
             return Ok(Vec::new());
         };
         self.offset += (last_nl + 1) as u64;
-        let text = String::from_utf8_lossy(&buf[..last_nl]);
-        let lines = text
-            .split('\n')
-            .map(|line| line.strip_suffix('\r').unwrap_or(line).to_owned())
-            .collect();
-        Ok(lines)
+        Ok(split_complete_lines(&buf[..last_nl]))
     }
 }
 
@@ -153,9 +269,10 @@ struct ClaudeState {
 }
 
 impl TranscriptReader {
-    /// Creates a stateful transcript reader starting at byte offset 0.
+    /// Creates a stateful transcript reader bounded by [`codex::TAIL`] on initial
+    /// attach to pre-existing large session files.
     pub fn new(kind: AgentKind) -> Self {
-        Self::with_tailer(kind, LineTailer::new())
+        Self::with_tailer(kind, LineTailer::with_initial_tail(codex::TAIL))
     }
 
     /// Creates a stateful transcript reader starting at the current end of `path`.
@@ -1670,5 +1787,89 @@ mod tests {
                 total_tokens: 380,
             })
         );
+    }
+
+    #[test]
+    fn transcript_reader_bootstraps_oversized_session_from_header_and_tail_then_tails_incrementally()
+     {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("oversized-claude.jsonl");
+        let mut raw = String::with_capacity((codex::TAIL as usize) + 128 * 1024);
+
+        // Header line at byte 0 holds sessionId, cwd, and initial timestamp.
+        raw.push_str(
+            r#"{"timestamp":"2026-11-25T10:00:00Z","sessionId":"ses-huge","cwd":"/workspace/synth","type":"ai-title"}"#,
+        );
+        raw.push('\n');
+
+        // Historical middle lines exceeding `codex::TAIL` so early middle entries fall before the tail window.
+        let filler = "x".repeat(4096);
+        while raw.len() < 128 * 1024 {
+            raw.push_str(&format!(
+                r#"{{"timestamp":"2026-11-25T10:01:00Z","type":"user","message":{{"content":"old-{filler}"}}}}"#
+            ));
+            raw.push('\n');
+        }
+        let after_old = raw.len();
+        while raw.len() < after_old + (codex::TAIL as usize) + 32 * 1024 {
+            raw.push_str(&format!(
+                r#"{{"timestamp":"2026-12-08T18:00:00Z","type":"custom-title","pad":"{filler}"}}"#
+            ));
+            raw.push('\n');
+        }
+
+        // Active tail lines within the last `codex::TAIL` bytes.
+        raw.push_str(
+            r#"{"timestamp":"2026-12-08T19:00:00Z","type":"user","message":{"content":"Recent live prompt"}}"#,
+        );
+        raw.push('\n');
+        raw.push_str(
+            r#"{"timestamp":"2026-12-08T19:00:02Z","type":"assistant","message":{"id":"m-tail","model":"claude-opus-4-6","usage":{"input_tokens":500,"output_tokens":120},"content":[{"type":"text","text":"Recent live reply"}]}}"#,
+        );
+        raw.push('\n');
+        // Incomplete trailing line without terminating newline.
+        raw.push_str(
+            r#"{"timestamp":"2026-12-08T19:00:05Z","type":"user","message":{"content":"Pending partial"}}"#,
+        );
+        std::fs::write(&file, &raw).unwrap();
+
+        let mut reader = TranscriptReader::new(AgentKind::Claude);
+        let first = reader.poll(&file, 100.0).unwrap();
+        assert_eq!(first.session_id.as_deref(), Some("ses-huge"));
+        assert_eq!(first.cwd, Some(PathBuf::from("/workspace/synth")));
+        assert_eq!(first.model.as_deref(), Some("claude-opus-4-6"));
+        assert_eq!(
+            first.tokens,
+            Some(TokenUsage {
+                input_tokens: 500,
+                output_tokens: 120,
+                total_tokens: 620,
+            })
+        );
+        assert!(
+            !first.items.iter().any(|i| i.text.starts_with("old-")),
+            "distant middle history before TAIL window should be skipped"
+        );
+        assert_eq!(first.items.len(), 2);
+        assert_eq!(first.items[0].kind, FeedKind::Prompt);
+        assert_eq!(first.items[0].text, "Recent live prompt");
+        assert_eq!(first.items[1].kind, FeedKind::Reply);
+        assert_eq!(first.items[1].text, "Recent live reply");
+
+        // Complete the trailing partial line and append a large incremental live line (> TAIL).
+        let big_live = "y".repeat((codex::TAIL as usize) + 1024);
+        {
+            let mut f = OpenOptions::new().append(true).open(&file).unwrap();
+            writeln!(f).unwrap();
+            writeln!(
+                f,
+                r#"{{"timestamp":"2026-12-08T19:00:06Z","type":"assistant","message":{{"id":"m-big","model":"claude-opus-4-6","content":[{{"type":"text","text":"{big_live}"}}]}}}}"#
+            )
+            .unwrap();
+        }
+        let second = reader.poll(&file, 101.0).unwrap();
+        assert_eq!(second.items.len(), 2);
+        assert_eq!(second.items[0].text, "Pending partial");
+        assert_eq!(second.items[1].text.len(), big_live.len());
     }
 }

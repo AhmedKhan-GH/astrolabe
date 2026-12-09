@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs::File;
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Read};
 use std::path::{Component, Path, PathBuf};
 
 use serde_json::Value;
@@ -212,11 +212,13 @@ fn is_non_regular_existing(path: &Path) -> bool {
 }
 
 fn read_first_line(path: &Path) -> Option<String> {
+    let max_bytes = crate::agents::limits::codex::TAIL;
     let file = File::open(path).ok()?;
-    let mut reader = BufReader::new(file);
+    let file_len = file.metadata().map(|m| m.len()).unwrap_or(0);
+    let mut reader = BufReader::new(file.take(max_bytes));
     let mut line = String::new();
     let n = reader.read_line(&mut line).ok()?;
-    if n == 0 {
+    if n == 0 || (!line.ends_with('\n') && file_len > max_bytes) {
         return None;
     }
     let trimmed = line.trim();
@@ -507,30 +509,65 @@ pub fn link_claude(pid: u32, started_at: f64, open: &ProcOpenFiles, home: &Path)
     LinkState::Unlinked
 }
 
-fn find_claude_task_outputs(
-    dir: &Path,
+fn check_claude_task_candidate(
+    tasks_dir: &Path,
     filename: &str,
     seen: &mut HashSet<PathBuf>,
     out: &mut Vec<PathBuf>,
 ) {
-    let Ok(entries) = std::fs::read_dir(dir) else {
+    let candidate = tasks_dir.join(filename);
+    if candidate.exists() && seen.insert(canonical_or_raw(&candidate)) {
+        out.push(candidate);
+    }
+}
+
+fn collect_claude_task_outputs_in_dir(
+    claude_dir: &Path,
+    filename: &str,
+    seen: &mut HashSet<PathBuf>,
+    out: &mut Vec<PathBuf>,
+) {
+    // 1. Direct `claude-*/tasks/<agent_id>.output`.
+    check_claude_task_candidate(&claude_dir.join("tasks"), filename, seen, out);
+
+    let Ok(projects) = std::fs::read_dir(claude_dir) else {
         return;
     };
-    for entry in entries.flatten() {
-        let Ok(file_type) = entry.file_type() else {
+    for project in projects.flatten() {
+        let Ok(file_type) = project.file_type() else {
             continue;
         };
         if !file_type.is_dir() {
             continue;
         }
-        let path = entry.path();
-        if entry.file_name().to_str() == Some("tasks") {
-            let candidate = path.join(filename);
-            if candidate.exists() && seen.insert(canonical_or_raw(&candidate)) {
-                out.push(candidate);
+        let name = project.file_name();
+        if matches!(
+            name.to_str(),
+            Some("tasks" | "scratchpad" | "bundled-skills" | "bash-edit-diff")
+        ) {
+            continue;
+        }
+        let project_path = project.path();
+        // 2. Project-level `claude-*/<project>/tasks/<agent_id>.output`.
+        check_claude_task_candidate(&project_path.join("tasks"), filename, seen, out);
+
+        let Ok(sessions) = std::fs::read_dir(&project_path) else {
+            continue;
+        };
+        for session in sessions.flatten() {
+            let Ok(sft) = session.file_type() else {
+                continue;
+            };
+            if !sft.is_dir() {
+                continue;
             }
-        } else {
-            find_claude_task_outputs(&path, filename, seen, out);
+            let sname = session.file_name();
+            if matches!(sname.to_str(), Some("tasks" | "scratchpad")) {
+                continue;
+            }
+            // 3. Session-level `claude-*/<project>/<session>/tasks/<agent_id>.output`
+            // without descending into `scratchpad` or deeper temporary trees.
+            check_claude_task_candidate(&session.path().join("tasks"), filename, seen, out);
         }
     }
 }
@@ -596,7 +633,12 @@ pub fn link_claude_subagent(
             }
             let name = entry.file_name();
             if name.to_str().is_some_and(|s| s.starts_with("claude-")) {
-                find_claude_task_outputs(&entry.path(), &task_filename, &mut seen, &mut matches);
+                collect_claude_task_outputs_in_dir(
+                    &entry.path(),
+                    &task_filename,
+                    &mut seen,
+                    &mut matches,
+                );
             }
         }
     }
@@ -1089,11 +1131,24 @@ mod tests {
             }
         );
 
-        // 4. Unknown subagent remains Unlinked.
+        // 4. Unknown subagent remains Unlinked even when deep `scratchpad` trees exist.
+        let deep_scratch =
+            tmp_root.join("claude-501/-Users-demo-repo/parent-1/scratchpad/a/b/c/tasks");
+        std::fs::create_dir_all(&deep_scratch).unwrap();
+        std::fs::write(deep_scratch.join("missing.output"), "ignored").unwrap();
         assert_eq!(
             link_claude_subagent(Some(&parent_session), "missing", None, &home, &[tmp_root]),
             LinkState::Unlinked
         );
+
+        // 5. Oversized binary file without a newline is bounded by `codex::TAIL` in `read_first_line`.
+        let binary_blob = tmp.path().join("huge-no-newline.bin");
+        std::fs::write(
+            &binary_blob,
+            vec![b'x'; (crate::agents::limits::codex::TAIL as usize) + 4096],
+        )
+        .unwrap();
+        assert_eq!(read_first_line(&binary_blob), None);
     }
 
     fn write_rollout(path: &Path, cwd: &Path, iso_ts: &str, session_id: &str) {
@@ -1312,6 +1367,11 @@ mod tests {
         let signin_dir = crate::agents::paths::signin_dir();
         let home = crate::agents::paths::home();
         let processes = super::super::process::snapshot_once();
+        let self_pid = std::process::id();
+        assert!(
+            processes.iter().any(|obs| obs.pid == self_pid),
+            "snapshot_once must observe the active same-UID test process"
+        );
 
         let mut matched_agents = 0usize;
         for obs in &processes {
@@ -1350,6 +1410,22 @@ mod tests {
         if matched_agents == 0 {
             eprintln!(
                 "live_smoke_process_and_open_files: skipped (no local coding agents running)"
+            );
+        } else {
+            let env = super::super::tracker::ActivityEnv::real(&home, &probe_dir);
+            let mut pipeline = super::super::tracker::ActivityPipeline::new(env, true);
+            pipeline.ingest_processes(
+                processes
+                    .into_iter()
+                    .map(super::super::process::ProcEvent::Upsert),
+                inspect_open_files,
+                crate::agents::model::now(),
+            );
+            let snap = pipeline.snapshot();
+            assert!(
+                snap.agents.len() >= matched_agents,
+                "expected at least {matched_agents} live agents in pipeline snapshot, got {}",
+                snap.agents.len()
             );
         }
     }

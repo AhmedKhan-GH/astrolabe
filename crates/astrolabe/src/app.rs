@@ -237,10 +237,11 @@ impl eframe::App for AstrolabeApp {
         );
 
         // Apply deferred actions.
+        let overlay_ctx = ui.ctx().clone();
         if self.active_panel == Panel::Repos {
-            let ctx = ui.ctx().clone();
-            self.repos.overlays(&ctx, &mut repo_clicks);
+            self.repos.overlays(&overlay_ctx, &mut repo_clicks);
         }
+        self.agents.signing_overlay(&overlay_ctx, &mut agent_clicks);
         self.repos.apply(repo_clicks);
         self.agents.apply(agent_clicks);
         if let Some(p) = next_panel {

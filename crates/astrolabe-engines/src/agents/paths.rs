@@ -31,6 +31,12 @@ pub fn activity_settings_file() -> PathBuf {
     support_dir().join("activity.toml")
 }
 
+/// `~/Library/Application Support/Astrolabe/signing.toml`: persisted macOS
+/// bundle signing identity shared between the desktop app and `scripts/bundle.sh`.
+pub fn signing_config_file() -> PathBuf {
+    home().join("Library/Application Support/Astrolabe/signing.toml")
+}
+
 /// `~/Library/Caches/astrolabe/agents`: on-disk cache directory for agent
 /// assets and icons.
 pub fn cache_dir() -> PathBuf {
@@ -115,10 +121,8 @@ mod tests {
         assert_eq!(support_dir(), h.join("Library/Application Support/Astrolabe/agents"));
         assert_eq!(probe_dir(), h.join("Library/Application Support/Astrolabe/agents/probe"));
         assert_eq!(signin_dir(), h.join("Library/Application Support/Astrolabe/agents/signin"));
-        assert_eq!(
-            activity_settings_file(),
-            h.join("Library/Application Support/Astrolabe/agents/activity.toml")
-        );
+        assert_eq!(activity_settings_file(), h.join("Library/Application Support/Astrolabe/agents/activity.toml"));
+        assert_eq!(signing_config_file(), h.join("Library/Application Support/Astrolabe/signing.toml"));
         assert_eq!(cache_dir(), h.join("Library/Caches/astrolabe/agents"));
     }
 

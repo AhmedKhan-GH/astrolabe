@@ -2,7 +2,7 @@
 //! existing macOS Keychain key; decrypted values never leave memory except
 //! as authorization headers to the corresponding official quota endpoints.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use ring::{aead, digest};
@@ -19,6 +19,7 @@ struct Record {
 }
 
 // Deliberately no Debug/Serialize implementation for authentication material.
+#[derive(Clone)]
 pub struct Auth {
     pub access: String,
     pub jwt: String,
@@ -38,18 +39,11 @@ pub fn has_login(home: &Path) -> Result<bool, &'static str> {
     Ok(record(&home.join(".zcode/v2/credentials.json"))?.is_some_and(|r| !r.access.is_empty() || !r.jwt.is_empty()))
 }
 
-/// One instance per quota worker. Keep the unlocked key only for this app
-/// session, while reading fresh OAuth credentials on every check.
+/// One instance per quota worker. Reads ZCode's encrypted sign-in at most once
+/// per launch and keeps the decrypted value (or denial) in memory for the session.
 #[derive(Default)]
 pub struct Credentials {
-    key: Option<CachedKey>,
-}
-
-struct CachedKey {
-    path: PathBuf,
-    fingerprint: String,
-    // Remember a denied read too: periodic refresh must not reopen the prompt.
-    result: Result<Vec<u8>, &'static str>,
+    encrypted: Option<Result<Option<Auth>, &'static str>>,
 }
 
 impl Credentials {
@@ -57,26 +51,29 @@ impl Credentials {
         self.auth_with(home, system_key)
     }
 
-    fn auth_with(
+    pub(crate) fn auth_with(
         &mut self,
         home: &Path,
         read_key: impl FnOnce(&Path) -> Result<Vec<u8>, &'static str>,
     ) -> Result<Option<Auth>, &'static str> {
+        if let Some(cached) = &self.encrypted {
+            return cached.clone();
+        }
         let path = home.join(".zcode/v2/credentials.json");
-        let Some(record) = record(&path)? else { return Ok(None) };
+        let Some(record) = record(&path)? else {
+            return Ok(None);
+        };
         if record.access.is_empty() && record.jwt.is_empty() {
             return Ok(None);
         }
         let fingerprint = record_fingerprint(&record)?;
-        let key = if let Some(fingerprint) = fingerprint {
-            if !self.key.as_ref().is_some_and(|k| k.path == path && k.fingerprint == fingerprint) {
-                self.key = Some(CachedKey { result: read_key(&path), path, fingerprint: fingerprint.to_owned() });
-            }
-            Some(self.key.as_ref().unwrap().result.as_deref().map_err(|e| *e)?)
+        if fingerprint.is_some() {
+            let result = read_key(&path).and_then(|key| decode(record, Some(&key)));
+            self.encrypted = Some(result.clone());
+            result
         } else {
-            None
-        };
-        decode(record, key)
+            decode(record, None)
+        }
     }
 }
 
@@ -172,8 +169,17 @@ fn decrypt(value: &str, key: Option<&[u8]>) -> Result<String, &'static str> {
 }
 
 #[cfg(test)]
+pub(crate) fn write_encrypted_fixture(home: &Path, access: &str, key: &[u8; 32]) {
+    tests::write_encrypted(home, access, key);
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
+
+    pub(super) fn write_encrypted(home: &Path, access: &str, key: &[u8; 32]) {
+        write_access(home, &encrypted(access, key));
+    }
 
     fn encrypted(value: &str, key: &[u8; 32]) -> String {
         // Deterministic nonce for fixture construction only.
@@ -219,7 +225,7 @@ mod tests {
     }
 
     #[test]
-    fn refresh_reuses_unlock_but_reads_updated_tokens_and_rotated_keys() {
+    fn encrypted_signin_reads_keychain_at_most_once_per_launch_and_keeps_decrypted_value_in_memory() {
         let home = tempfile::tempdir().unwrap();
         let mut credentials = Credentials::default();
         let key = [7u8; 32];
@@ -236,32 +242,17 @@ mod tests {
             assert_eq!(auth.access, "first-token");
         }
         assert_eq!(reads, 1);
-        write_access(home.path(), &encrypted("refreshed-token", &key));
-        let auth = credentials.auth_with(home.path(), |_| panic!("already unlocked")).unwrap().unwrap();
-        assert_eq!(auth.access, "refreshed-token");
 
+        // Even if ZCode rewrites or rotates its encrypted file on disk during the session,
+        // Astrolabe keeps the decrypted session value in memory and never touches Keychain again.
         let rotated = [8u8; 32];
         write_access(home.path(), &encrypted("rotated-token", &rotated));
         let auth = credentials
-            .auth_with(home.path(), |_| {
-                reads += 1;
-                Ok(rotated.to_vec())
-            })
+            .auth_with(home.path(), |_| panic!("must not read Keychain a second time in one launch"))
             .unwrap()
             .unwrap();
-        assert_eq!(auth.access, "rotated-token");
-        assert_eq!(reads, 2);
-
-        // The Keychain account includes the path, even if a copied record uses the same key.
-        let other = tempfile::tempdir().unwrap();
-        write_access(other.path(), &encrypted("other-token", &rotated));
-        credentials
-            .auth_with(other.path(), |_| {
-                reads += 1;
-                Ok(rotated.to_vec())
-            })
-            .unwrap();
-        assert_eq!(reads, 3);
+        assert_eq!(auth.access, "first-token");
+        assert_eq!(reads, 1);
     }
 
     #[test]

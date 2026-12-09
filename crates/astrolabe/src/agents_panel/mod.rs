@@ -5,6 +5,7 @@ mod accounts;
 mod activity;
 mod limits;
 mod ollama;
+mod signing_ui;
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -15,6 +16,7 @@ use astrolabe_engines::agents::{
     self, AccountState, AgentId, Cmd, Config, Engine, Provider, Shared, Status, UsageLevel, keychain, limits::xiaomi,
     paths,
 };
+use signing_ui::SigningController;
 use astrolabe_kit::{
     IconKind, Pane, SidebarItem, SidebarSection, StatusTone, color, font_size, primary_button, split_horizontal,
     split_vertical, status_chip, status_indicator, status_item, theme,
@@ -48,9 +50,15 @@ pub enum Click {
     FocusPane(AgentsPane),
     SignIn(Provider),
     SelectAgent(AgentId),
+    ShowFinished(bool),
     WatchedFiles(bool),
     AddWatchedFile,
     RemoveWatchedFile(PathBuf),
+    BundleSigning(bool),
+    RefreshSigning,
+    SelectSigningIdentity(String),
+    SignInstalledBundle,
+    RelaunchSignedBundle,
 }
 
 pub struct AgentsPanel {
@@ -65,8 +73,11 @@ pub struct AgentsPanel {
     pub(crate) key_provider: Provider,
     pub(crate) xiaomi_region: xiaomi::Region,
     pub(crate) selected_agent: Option<AgentId>,
+    pub(crate) show_finished: bool,
+    pub(crate) show_finished_gen: u64,
     pub(crate) watched_files_open: bool,
     pub(crate) watched_file_input: String,
+    pub(crate) signing: SigningController,
     pub(crate) logos: HashMap<&'static str, egui::TextureHandle>,
     pub(crate) icons: HashMap<PathBuf, egui::TextureHandle>,
     icon_tx: Sender<(PathBuf, egui::ColorImage)>,
@@ -78,7 +89,7 @@ impl AgentsPanel {
     pub fn live(ctx: &egui::Context) -> Self {
         let repaint = ctx.clone();
         let engine = Engine::start(Config::real(), move || repaint.request_repaint());
-        Self::with_engine(ctx, engine, false, None)
+        Self::with_signing(ctx, engine, false, None, SigningController::live(ctx))
     }
 
     pub fn demo(ctx: &egui::Context) -> Self {
@@ -88,6 +99,27 @@ impl AgentsPanel {
     }
 
     pub fn with_engine(ctx: &egui::Context, engine: Engine, demo: bool, fixed_now: Option<f64>) -> Self {
+        Self::with_signing(ctx, engine, demo, fixed_now, SigningController::demo())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_signing_backend(
+        ctx: &egui::Context,
+        engine: Engine,
+        demo: bool,
+        fixed_now: Option<f64>,
+        backend: std::sync::Arc<dyn agents::signing::SigningBackend>,
+    ) -> Self {
+        Self::with_signing(ctx, engine, demo, fixed_now, SigningController::with_backend_sync(backend))
+    }
+
+    fn with_signing(
+        ctx: &egui::Context,
+        engine: Engine,
+        demo: bool,
+        fixed_now: Option<f64>,
+        signing: SigningController,
+    ) -> Self {
         let (icon_tx, icon_rx) = channel();
         let logos = icons::AGENT_LOGOS
             .into_iter()
@@ -109,8 +141,11 @@ impl AgentsPanel {
             key_provider: Provider::Glm,
             xiaomi_region: xiaomi::Region::China,
             selected_agent: None,
+            show_finished: false,
+            show_finished_gen: 0,
             watched_files_open: false,
             watched_file_input: String::new(),
+            signing,
             logos,
             icons: HashMap::new(),
             icon_tx,
@@ -129,6 +164,7 @@ impl AgentsPanel {
 
     pub fn tick(&mut self, ctx: &egui::Context) {
         self.shared = self.engine.snapshot();
+        self.signing.poll(ctx, self.demo);
         if !self.demo {
             self.load_icons(ctx);
             if self.focused_pane == AgentsPane::Activity && self.shared.activity.running_count() > 0 {
@@ -151,6 +187,7 @@ impl AgentsPanel {
                     self.settings_open = open;
                     if open {
                         self.watched_files_open = false;
+                        self.signing.open = false;
                     }
                     self.key_input.clear();
                 }
@@ -200,10 +237,17 @@ impl AgentsPanel {
                 Click::SelectAgent(id) => {
                     self.selected_agent = Some(id);
                 }
+                Click::ShowFinished(show) => {
+                    if self.show_finished != show {
+                        self.show_finished = show;
+                        self.show_finished_gen = self.show_finished_gen.wrapping_add(1);
+                    }
+                }
                 Click::WatchedFiles(open) => {
                     self.watched_files_open = open;
                     if open {
                         self.settings_open = false;
+                        self.signing.open = false;
                     }
                     self.watched_file_input.clear();
                 }
@@ -240,12 +284,38 @@ impl AgentsPanel {
                         self.engine.send(Cmd::SetWatchedFiles(next));
                     }
                 }
+                Click::BundleSigning(open) => {
+                    self.signing.open = open;
+                    if open {
+                        self.settings_open = false;
+                        self.watched_files_open = false;
+                        self.signing.signed_relaunch_ready = false;
+                        self.signing.refresh_now(self.demo);
+                    } else {
+                        self.signing.status_error = None;
+                        self.signing.mark_prompt_dismissed();
+                    }
+                }
+                Click::RefreshSigning => {
+                    self.signing.refresh_now(self.demo);
+                }
+                Click::SelectSigningIdentity(fp) => {
+                    self.signing.selected_fingerprint = Some(fp);
+                    self.signing.status_error = None;
+                    self.signing.signed_relaunch_ready = false;
+                }
+                Click::SignInstalledBundle => {
+                    self.signing.sign_selected();
+                }
+                Click::RelaunchSignedBundle => {
+                    self.signing.relaunch();
+                }
             }
         }
     }
 
     pub fn keyboard(&mut self, ctx: &egui::Context, clicks: &mut Vec<Click>) {
-        if self.settings_open || self.watched_files_open {
+        if self.settings_open || self.watched_files_open || self.signing.open {
             return;
         }
         let shortcut = |m: Modifiers, k: K| ctx.input_mut(|i| i.consume_shortcut(&KeyboardShortcut::new(m, k)));
@@ -261,11 +331,11 @@ impl AgentsPanel {
         }
         if self.focused_pane == AgentsPane::Activity && !ctx.egui_wants_keyboard_input() {
             if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, K::ArrowDown))
-                && let Some(id) = self.step_activity_selection(1)
+                && let Some(id) = self.step_activity_selection(ctx, 1)
             {
                 clicks.push(Click::SelectAgent(id));
             } else if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, K::ArrowUp))
-                && let Some(id) = self.step_activity_selection(-1)
+                && let Some(id) = self.step_activity_selection(ctx, -1)
             {
                 clicks.push(Click::SelectAgent(id));
             }
@@ -296,7 +366,7 @@ impl AgentsPanel {
                         .active(self.focused_pane == AgentsPane::Ollama && no_modal),
                     SidebarItem::new("agents:activity", "Activity")
                         .icon(IconKind::Cpu)
-                        .count(self.shared.activity.agents.len())
+                        .count(self.shared.activity.running_count())
                         .active(self.focused_pane == AgentsPane::Activity && no_modal),
                 ],
             },
@@ -353,6 +423,12 @@ impl AgentsPanel {
                 .on_hover_text(format!("Watched Files: {count}"));
             if watched.clicked() {
                 clicks.push(Click::WatchedFiles(!self.watched_files_open));
+            }
+            let finished = self.shared.activity.agents.len().saturating_sub(self.shared.activity.running_count());
+            let show_done = widgets::toggle_button(ui, "Show Finished", self.show_finished)
+                .on_hover_text(format!("Finished in Session: {finished}"));
+            if show_done.clicked() {
+                clicks.push(Click::ShowFinished(!self.show_finished));
             }
         }
     }
@@ -544,6 +620,8 @@ impl AgentsPanel {
                 ui.label(egui::RichText::new(e).size(font_size::MONO_SMALL).color(color::ERROR));
             }
 
+            self.settings_signing_section(ui, 440.0, clicks);
+
             ui.add_space(14.0);
             ui.horizontal(|ui| {
                 let can_save = !self.key_input.trim().is_empty();
@@ -617,13 +695,28 @@ impl AgentsPanel {
     }
 
     pub(crate) fn paint_tile(&self, ui: &Ui, rect: Rect, icon: Option<&egui::TextureHandle>, name: &str) {
+        self.paint_tile_on(ui.painter(), rect, icon, name);
+    }
+
+    pub(crate) fn paint_tile_on(
+        &self,
+        painter: &egui::Painter,
+        rect: Rect,
+        icon: Option<&egui::TextureHandle>,
+        name: &str,
+    ) {
         match icon {
             Some(tex) => {
-                egui::Image::from_texture((tex.id(), rect.size())).paint_at(ui, rect);
+                painter.image(
+                    tex.id(),
+                    rect,
+                    Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+                    Color32::WHITE,
+                );
             }
             None => {
                 let glyph = name.chars().next().unwrap_or('?').to_ascii_uppercase().to_string();
-                widgets::badge_tile(ui.painter(), rect, &glyph, false);
+                widgets::badge_tile(painter, rect, &glyph, false);
             }
         }
     }
