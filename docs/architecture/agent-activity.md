@@ -35,13 +35,13 @@ A dedicated background thread tracks process creation, execution, and terminatio
 
 The watcher attaches a `kqueue` `EVFILT_PROC` filter with `NOTE_EXIT`, `NOTE_FORK`, `NOTE_EXEC`, and `NOTE_EXITSTATUS` to each user process. When `NOTE_FORK` arrives, the watcher inspects new process IDs, registers `EVFILT_PROC` on them, and records their initial parent IDs. Thus the spawn tree preserves the true parent even if an intermediate shell exits and reparents a child to `launchd`.
 
-When `NOTE_EXEC` arrives, `sysinfo` refreshes the command arguments of that process ID. The classifier matches `codex exec` (with `-m` or `--model`), `agy` (with `--model`), and `claude`. It excludes internal RPC daemons, login commands, and Astrolabe quota probes that execute inside the isolated probe folder.
+When `NOTE_EXEC` arrives, `sysinfo` refreshes the command arguments of that process ID. The classifier matches `codex exec` (with `-m` or `--model`), `agy` (with `--model`), and `claude`. It excludes multi-call search helpers, internal RPC daemons, login commands, and Astrolabe quota probes that execute inside the isolated probe folder.
 
 The watcher builds the hierarchical spawn tree by traversal of the recorded parent ID map to the nearest ancestor agent. While a process exists, its state stays `Running`. When `NOTE_EXIT` arrives, `NOTE_EXITSTATUS` distinguishes clean exit code zero (`Finished`) from a non-zero status or signal termination (`Died`).
 
 ## Transcript Readers
 
-File readers watch transcript folders and active output files through `notify` filesystem events. Each tracked file maintains an explicit byte offset in memory. When `notify` reports a write, the reader seeks to the saved offset and reads through the last newline byte. Partial lines at the end of a file stay unconsumed until the writer flushes a newline. If a file truncates below the saved offset, the reader resets the offset to zero.
+File readers watch transcript folders and active output files through `notify` filesystem events. Each tracked file maintains an explicit byte offset in memory. On initial attachment to an existing file above `TAIL`, the reader parses line zero plus whole lines from the final `TAIL` bytes. When `notify` reports a write, the reader seeks to the saved offset and reads through the last newline byte. Partial lines at the end of a file stay unconsumed until the writer flushes a newline. If a file truncates below the saved offset, the reader resets the offset to zero.
 
 The Codex reader extends `astrolabe_engines::agents::limits::codex` to parse full `rollout-*.jsonl` streams alongside quota windows. It extracts `session_meta` working folders and timestamps, `turn_context` models, user prompts, assistant replies, tool calls, tool outputs, and `token_count` totals.
 
@@ -53,9 +53,9 @@ The Claude Code reader tails project session files under `~/.claude/projects/<fo
 
 The session linker connects each observed agent process to at most one transcript file. When evidence is absent or ambiguous, Astrolabe marks the agent `Unlinked` and never guesses a transcript.
 
-For `agy`, the linker queries `libproc` (`proc_pidinfo` with `PROC_PIDLISTFDS` and `proc_pidfdinfo` with `PROC_PIDFDVNODEPATHINFO`). It collects regular files opened for write access outside `~/.gemini/antigravity-cli/` internal runtime directories. When `agy` opens a presence lock or conversation database, the linker also verifies the `conversation_id` against the transcript `init` record. A unique candidate file produces a `Linked` state, while terminal attachments or ambiguous candidates remain `Unlinked`.
+For `agy`, the linker queries `libproc` (`proc_pidinfo` with `PROC_PIDLISTFDS` and `proc_pidfdinfo` with `PROC_PIDFDVNODEPATHINFO`). It collects regular files opened for write access outside `~/.gemini/antigravity-cli/` internal runtime directories. When `agy` opens a presence lock or conversation database, the linker also verifies the `conversation_id` against the transcript `init` record. A unique candidate file produces a `Linked` state, while terminal attachments or ambiguous candidates remain `Unlinked`. If a reparented background child links to a file that uniquely one older agent targeted by shell output redirection, it records that parent edge.
 
-For Claude Code processes, the linker first inspects open regular file descriptors via `libproc` for a single active transcript. If the process closes descriptors between appends, the linker reads `~/.claude/sessions/<pid>.json` and checks the recorded process ID and start time. It then encodes the working folder name and resolves `~/.claude/projects/<folder>/<sessionId>.jsonl`. For Claude subagents, the linker pairs `Agent` or `Task` `tool_use` blocks in the parent transcript with `toolUseResult` `agentId` and `outputFile` paths.
+For Claude Code processes, the linker first inspects open regular file descriptors via `libproc` for a single active transcript. If the process closes descriptors between appends, the linker reads `~/.claude/sessions/<pid>.json` and checks the recorded process ID and start time. It then encodes the working folder name and resolves `~/.claude/projects/<folder>/<sessionId>.jsonl`. For Claude subagents, the linker pairs `Agent` or `Task` `tool_use` blocks with `toolUseResult` `agentId` and shallow `tasks/*.output` paths without `scratchpad` traversal.
 
 For Codex, the linker matches the canonical working folder (`-C` flag or process `cwd`) against `session_meta.payload.cwd`. It requires `session_meta.payload.timestamp` to fall within one POSIX second before process start and `MIN_GAP` (`30 s`) after start. If exactly one process and one rollout match that window, or an open rollout descriptor confirms identity, the linker links them. Multiple indistinguishable candidates remain `Unlinked`.
 
@@ -100,4 +100,5 @@ Every timing, limit, and layout constant in Agent Activity derives from `egui` d
 | Process reconciliation interval | `5 s` | `EVERY` in `crates/astrolabe-engines/src/agents/limits/ollama.rs` |
 | Codex start-time link window | `-1 s` to `+30 s` | POSIX `time_t` 1-second quantum and `MIN_GAP` in `crates/astrolabe-engines/src/agents/engine.rs` |
 | Active age repaint interval | `1 s` | POSIX `time_t` 1-second resolution of `astrolabe_engines::agents::elapsed` |
+| Initial transcript tail window | `512 KiB` | `TAIL` in `crates/astrolabe-engines/src/agents/limits/codex.rs` |
 | Kernel path buffer size | `4096 B` | `libc::PROC_PIDPATHINFO_MAXSIZE` (`<sys/proc_info.h>`) |

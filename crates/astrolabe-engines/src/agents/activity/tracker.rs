@@ -2,7 +2,7 @@
 //! background coordinator wiring process watching, session linking, incremental
 //! transcript reading, and watched coordination files into [`Shared`].
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
@@ -92,6 +92,7 @@ pub struct ActivityPipeline {
     subagent_nodes: BTreeMap<AgentId, AgentNode>,
     subagent_by_tool: HashMap<(AgentId, String), AgentId>,
     subagent_hints: HashMap<AgentId, SubagentLinkHint>,
+    shell_redirect_spawners: HashMap<PathBuf, BTreeSet<AgentId>>,
     spawn_emitted: HashSet<AgentId>,
     coord: CoordinationTracker,
     messages: Vec<AgentMessage>,
@@ -124,6 +125,7 @@ impl ActivityPipeline {
             subagent_nodes: BTreeMap::new(),
             subagent_by_tool: HashMap::new(),
             subagent_hints: HashMap::new(),
+            shell_redirect_spawners: HashMap::new(),
             spawn_emitted: HashSet::new(),
             coord,
             messages: Vec::new(),
@@ -172,6 +174,17 @@ impl ActivityPipeline {
         }
     }
 
+    fn apply_and_link_processes(
+        &mut self,
+        events: impl IntoIterator<Item = ProcEvent>,
+        open_lookup: &impl Fn(u32) -> ProcOpenFiles,
+    ) -> HashMap<u32, ProcOpenFiles> {
+        self.apply_process_events(events);
+        let mut open_cache: HashMap<u32, ProcOpenFiles> = HashMap::new();
+        self.link_unlinked_with_cache(open_lookup, &mut open_cache);
+        open_cache
+    }
+
     /// Applies process events, resolves unlinked sessions, and polls transcripts
     /// and watched coordination files.
     pub fn ingest_processes(
@@ -180,9 +193,7 @@ impl ActivityPipeline {
         open_lookup: impl Fn(u32) -> ProcOpenFiles,
         now: f64,
     ) {
-        self.apply_process_events(events);
-        let mut open_cache: HashMap<u32, ProcOpenFiles> = HashMap::new();
-        self.link_unlinked_with_cache(&open_lookup, &mut open_cache);
+        let mut open_cache = self.apply_and_link_processes(events, &open_lookup);
         self.poll_files_inner(&open_lookup, &mut open_cache, now);
     }
 
@@ -448,8 +459,10 @@ impl ActivityPipeline {
             }
         }
 
-        // 3. Emit SpawnPrompt messages for OS-process child agents (and any
-        // subagents whose prompt arrived only in their own transcript).
+        // 3. Resolve parent-child edges for reparented `nohup ... > <log>` workers
+        // when uniquely one ancestor agent redirected output to the child's linked log,
+        // then emit SpawnPrompt messages.
+        self.resolve_redirected_parents();
         self.emit_missing_spawn_prompts();
 
         // 4. Inspect open FDs of live processes for watched coordination files
@@ -597,6 +610,14 @@ impl ActivityPipeline {
             self.messages.extend(emitted);
         }
         for (cmd_at, cmd) in &delta.command_texts {
+            for target in
+                coord::extract_shell_write_redirects(cmd, node_cwd.as_deref(), &self.env.home)
+            {
+                self.shell_redirect_spawners
+                    .entry(target)
+                    .or_default()
+                    .insert(id.clone());
+            }
             let emitted = self.coord.record_command(
                 id,
                 node_cwd.as_deref(),
@@ -749,7 +770,7 @@ impl ActivityPipeline {
         let updates: Vec<(AgentId, LinkState)> = self
             .subagent_nodes
             .iter()
-            .filter(|(_, node)| !node.link.is_linked())
+            .filter(|(_, node)| !node.link.is_linked() && node.state == AgentRunState::Running)
             .filter_map(|(id, _)| {
                 let hint = self.subagent_hints.get(id)?;
                 let resolved = resolve_subagent_link(hint, &self.env.home, &self.env.tmp_roots);
@@ -759,6 +780,68 @@ impl ActivityPipeline {
         for (id, linked) in updates {
             if let Some(node) = self.subagent_nodes.get_mut(&id) {
                 node.link = linked;
+            }
+        }
+    }
+
+    fn creates_parent_cycle(&self, candidate_parent: &AgentId, child_id: &AgentId) -> bool {
+        let mut cur = Some(candidate_parent);
+        let mut hops = 0usize;
+        let max_hops = self.procs.nodes().len() + self.subagent_nodes.len() + 1;
+        while let Some(id) = cur {
+            if id == child_id || hops > max_hops {
+                return true;
+            }
+            cur = self
+                .procs
+                .nodes()
+                .get(id)
+                .or_else(|| self.subagent_nodes.get(id))
+                .and_then(|n| n.parent_id.as_ref());
+            hops += 1;
+        }
+        false
+    }
+
+    fn resolve_redirected_parents(&mut self) {
+        if self.shell_redirect_spawners.is_empty() {
+            return;
+        }
+        let updates: Vec<(AgentId, AgentId)> = self
+            .procs
+            .nodes()
+            .values()
+            .filter(|node| node.parent_id.is_none())
+            .filter_map(|node| {
+                let link_path = node.link.path()?;
+                let norm = coord::normalize_path(link_path);
+                let spawners = self.shell_redirect_spawners.get(&norm)?;
+                let valid: Vec<&AgentId> = spawners
+                    .iter()
+                    .filter(|cand_id| {
+                        if *cand_id == &node.id || self.creates_parent_cycle(cand_id, &node.id) {
+                            return false;
+                        }
+                        let parent_started = self
+                            .procs
+                            .nodes()
+                            .get(*cand_id)
+                            .or_else(|| self.subagent_nodes.get(*cand_id))
+                            .map(|p| p.started_at);
+                        // Allow 1.0s POSIX `time_t` process start-time rounding tolerance.
+                        parent_started.is_some_and(|t| t <= node.started_at + 1.0)
+                    })
+                    .collect();
+                (valid.len() == 1).then(|| (node.id.clone(), valid[0].clone()))
+            })
+            .collect();
+
+        let nodes = self.procs.nodes_mut();
+        for (child_id, parent_id) in updates {
+            if let Some(node) = nodes.get_mut(&child_id)
+                && node.parent_id.is_none()
+            {
+                node.parent_id = Some(parent_id);
             }
         }
     }
@@ -1056,11 +1139,19 @@ fn run_tracker_loop(
         let obs = process::snapshot_once();
         let live_pids: HashSet<u32> = obs.iter().map(|p| p.pid).collect();
         pipeline.reconcile_live_pids(&live_pids, now);
-        pipeline.ingest_processes(
+        let mut open_cache = pipeline.apply_and_link_processes(
             obs.into_iter().map(ProcEvent::Upsert),
-            link::inspect_open_files,
+            &link::inspect_open_files,
+        );
+        publish_snapshot(
+            &env,
+            &mut pipeline,
+            &shared,
+            &notify,
+            &mut last_published,
             now,
         );
+        pipeline.poll_files_inner(&link::inspect_open_files, &mut open_cache, now);
         sync_watch_targets(&pipeline, &mut file_watcher, &mut last_targets, true);
         publish_snapshot(
             &env,
@@ -1124,11 +1215,19 @@ fn run_tracker_loop(
             let obs = process::snapshot_once();
             let live_pids: HashSet<u32> = obs.iter().map(|p| p.pid).collect();
             pipeline.reconcile_live_pids(&live_pids, now_epoch);
-            pipeline.ingest_processes(
+            let mut open_cache = pipeline.apply_and_link_processes(
                 obs.into_iter().map(ProcEvent::Upsert),
-                link::inspect_open_files,
+                &link::inspect_open_files,
+            );
+            publish_snapshot(
+                &env,
+                &mut pipeline,
+                &shared,
+                &notify,
+                &mut last_published,
                 now_epoch,
             );
+            pipeline.poll_files_inner(&link::inspect_open_files, &mut open_cache, now_epoch);
             file_poll_due = None;
             next_reconcile = Instant::now() + process::RECONCILE_EVERY;
             sync_watch_targets(&pipeline, &mut file_watcher, &mut last_targets, true);
@@ -1141,7 +1240,17 @@ fn run_tracker_loop(
                 now_epoch,
             );
         } else if !batch.proc_events.is_empty() {
-            pipeline.ingest_processes(batch.proc_events, link::inspect_open_files, now_epoch);
+            let mut open_cache =
+                pipeline.apply_and_link_processes(batch.proc_events, &link::inspect_open_files);
+            publish_snapshot(
+                &env,
+                &mut pipeline,
+                &shared,
+                &notify,
+                &mut last_published,
+                now_epoch,
+            );
+            pipeline.poll_files_inner(&link::inspect_open_files, &mut open_cache, now_epoch);
             file_poll_due = None;
             sync_watch_targets(
                 &pipeline,
@@ -1616,5 +1725,164 @@ mod tests {
         );
         assert!(env.tmp_roots.iter().any(|p| p == Path::new("/private/tmp")));
         assert!(!env.tmp_roots.is_empty());
+    }
+
+    #[test]
+    fn oversized_transcript_and_nohup_redirect_worker_publish_and_resolve_parent() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let env = test_env(&root);
+        let workspace = root.join("workspace/scratch");
+        let lead_log = workspace.join("lead.log");
+        let worker_log = workspace.join("workers/neon-1.log");
+        let claude_proj = env
+            .home
+            .join(".claude/projects")
+            .join(link::encode_claude_project_dir(workspace.to_str().unwrap()));
+        let claude_session = claude_proj.join("ses-big.jsonl");
+
+        std::fs::create_dir_all(worker_log.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(&claude_proj).unwrap();
+
+        // Synthetic oversized Claude session (> codex::TAIL) with a finished unlinked subagent in the tail.
+        let mut big = String::with_capacity((codex::TAIL as usize) + 32 * 1024);
+        big.push_str(&format!(
+            r#"{{"timestamp":"2026-12-01T10:00:00Z","sessionId":"ses-big","cwd":"{}","type":"ai-title"}}"#,
+            workspace.display()
+        ));
+        big.push('\n');
+        let pad = "z".repeat(4096);
+        while big.len() < (codex::TAIL as usize) + 16 * 1024 {
+            big.push_str(&format!(
+                r#"{{"timestamp":"2026-12-01T10:01:00Z","type":"custom-title","pad":"{pad}"}}"#
+            ));
+            big.push('\n');
+        }
+        big.push_str(
+            r#"{"timestamp":"2026-12-08T18:00:00Z","type":"assistant","message":{"id":"m1","model":"claude-opus-4-6","content":[{"type":"tool_use","id":"tu-sub","name":"Agent","input":{"description":"Audit crate","prompt":"Run checks"}}]}}"#,
+        );
+        big.push('\n');
+        big.push_str(
+            r#"{"timestamp":"2026-12-08T18:00:10Z","type":"user","toolUseResult":{"status":"completed","agentId":"gone-sub"},"message":{"content":[{"type":"tool_result","tool_use_id":"tu-sub","is_error":false,"content":"done"}]}}"#,
+        );
+        big.push('\n');
+        std::fs::write(&claude_session, &big).unwrap();
+
+        // Parent `agy` lead launches background `nohup` worker with line continuations and stdout redirect.
+        std::fs::write(
+            &lead_log,
+            format!(
+                concat!(
+                    r#"{{"event":"init","timestamp":"2026-12-08T18:01:00Z","conversation_id":"conv-lead","model":"gemini-4-carbon-high","cwd":"{ws}"}}"#,
+                    "\n",
+                    r#"{{"event":"step_update","step_update":{{"step_index":1,"state":"DONE","step_type":"tool","tool_name":"run_command","tool_info":{{"name":"run_command","parameters":{{"CommandLine":"cd {ws} && \\\nnohup nice -n 10 agy --model gemini-4-neon-xhigh -p \"Verify parser\" > workers/neon-1.log 2>&1 &"}},"output":"started"}}}}}}"#,
+                    "\n"
+                ),
+                ws = workspace.display()
+            ),
+        )
+        .unwrap();
+        std::fs::write(
+            &worker_log,
+            format!(
+                r#"{{"event":"init","timestamp":"2026-12-08T18:01:02Z","conversation_id":"conv-worker","model":"gemini-4-neon-xhigh","cwd":"{}"}}{}"#,
+                workspace.display(),
+                "\n"
+            ),
+        )
+        .unwrap();
+
+        let mut pipeline = ActivityPipeline::new(env, true);
+        let events = vec![
+            ProcEvent::Upsert(ObservedProcess {
+                pid: 8100,
+                ppid: Some(1),
+                exe: Some(PathBuf::from("/opt/synthetic/bin/claude")),
+                args: vec!["claude".into()],
+                cwd: Some(workspace.clone()),
+                started_at: 1_700_000_000.0,
+            }),
+            ProcEvent::Upsert(ObservedProcess {
+                pid: 8200,
+                ppid: Some(1),
+                exe: Some(PathBuf::from("/opt/synthetic/bin/agy")),
+                args: vec![
+                    "agy".into(),
+                    "--model".into(),
+                    "gemini-4-carbon-high".into(),
+                    "-p".into(),
+                    "Lead brief".into(),
+                ],
+                cwd: Some(workspace.clone()),
+                started_at: 1_700_000_100.0,
+            }),
+            // Worker reparented to PID 1 (`launchd`) after intermediate `nohup` shell exited.
+            ProcEvent::Upsert(ObservedProcess {
+                pid: 8201,
+                ppid: Some(1),
+                exe: Some(PathBuf::from("/opt/synthetic/bin/agy")),
+                args: vec![
+                    "agy".into(),
+                    "--model".into(),
+                    "gemini-4-neon-xhigh".into(),
+                    "-p".into(),
+                    "Verify parser".into(),
+                ],
+                cwd: Some(workspace.clone()),
+                started_at: 1_700_000_102.0,
+            }),
+        ];
+
+        let open_lookup = |pid: u32| -> ProcOpenFiles {
+            match pid {
+                8100 => ProcOpenFiles {
+                    cwd: Some(workspace.clone()),
+                    files: vec![ProcOpenFile {
+                        fd: 5,
+                        path: claude_session.clone(),
+                        readable: true,
+                        writable: true,
+                    }],
+                },
+                8200 => ProcOpenFiles {
+                    cwd: Some(workspace.clone()),
+                    files: vec![ProcOpenFile {
+                        fd: 6,
+                        path: lead_log.clone(),
+                        readable: false,
+                        writable: true,
+                    }],
+                },
+                8201 => ProcOpenFiles {
+                    cwd: Some(workspace.clone()),
+                    files: vec![ProcOpenFile {
+                        fd: 6,
+                        path: worker_log.clone(),
+                        readable: false,
+                        writable: true,
+                    }],
+                },
+                _ => ProcOpenFiles::default(),
+            }
+        };
+
+        pipeline.ingest_processes(events, open_lookup, 1_700_000_105.0);
+        let snap = pipeline.snapshot();
+
+        let claude_node = snap.agents.iter().find(|a| a.pid == Some(8100)).unwrap();
+        assert_eq!(claude_node.model.as_deref(), Some("claude-opus-4-6"));
+        assert!(claude_node.link.is_linked());
+
+        let lead_node = snap.agents.iter().find(|a| a.pid == Some(8200)).unwrap();
+        let worker_node = snap.agents.iter().find(|a| a.pid == Some(8201)).unwrap();
+        assert_eq!(worker_node.parent_id.as_ref(), Some(&lead_node.id));
+
+        let spawn_msg = snap
+            .messages
+            .iter()
+            .find(|m| m.from == lead_node.id && m.to == worker_node.id)
+            .expect("spawn prompt message from lead to reparented nohup worker");
+        assert_eq!(spawn_msg.kind, MessageKind::SpawnPrompt);
+        assert_eq!(spawn_msg.text, "Verify parser");
     }
 }

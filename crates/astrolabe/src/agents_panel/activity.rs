@@ -2120,4 +2120,72 @@ mod tests {
             assert_eq!(h.state().agents.focused_pane, AgentsPane::Activity);
         }
     }
+
+    #[test]
+    fn live_smoke_activity_panel_renders_preexisting_running_agents() {
+        use std::sync::Arc;
+        use std::time::{Duration, Instant};
+
+        use astrolabe_engines::agents::activity::process::{classify_command, snapshot_once};
+        use astrolabe_engines::agents::activity::{ActivityEnv, ActivityTracker};
+        use astrolabe_engines::agents::{Engine, Shared, paths};
+
+        let home = paths::home();
+        let probe_dir = paths::probe_dir();
+        let signin_dir = paths::signin_dir();
+        let pre_launch_agents = snapshot_once()
+            .into_iter()
+            .filter(|obs| {
+                classify_command(
+                    obs.exe.as_deref(),
+                    &obs.args,
+                    obs.cwd.as_deref(),
+                    &probe_dir,
+                    &signin_dir,
+                )
+                .is_some()
+            })
+            .count();
+
+        if pre_launch_agents == 0 {
+            eprintln!(
+                "live_smoke_activity_panel_renders_preexisting_running_agents: skipped (no local coding agents running)"
+            );
+            return;
+        }
+
+        let engine = Engine::fixed(Shared::default());
+        let shared = engine.shared.clone();
+        let mut env = ActivityEnv::real(&home, &probe_dir);
+        env.settings_file = None;
+        let _tracker = ActivityTracker::start(env, shared, Arc::new(|| {}));
+
+        let ctx = egui::Context::default();
+        astrolabe_kit::install(&ctx);
+        let mut panel = AgentsPanel::with_engine(&ctx, engine, false, None);
+        panel.apply(vec![Click::FocusPane(AgentsPane::Activity)]);
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while panel.shared.activity.agents.is_empty() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(25));
+            panel.tick(&ctx);
+        }
+
+        assert!(
+            !panel.shared.activity.agents.is_empty(),
+            "expected pre-existing live agents ({pre_launch_agents} observed) to reach AgentsPanel view model"
+        );
+        assert!(!panel.shared.activity.tree_rows().is_empty());
+
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let mut clicks = Vec::new();
+            let rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(1280.0, 800.0));
+            panel.show_workspace(ui, rect, &mut clicks);
+        });
+        out.textures_delta.clear();
+        assert!(
+            panel.selected_agent.is_some(),
+            "Activity workspace must auto-select the first live agent row"
+        );
+    }
 }

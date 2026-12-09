@@ -15,7 +15,7 @@ use crate::agents::model::{Limit, Provider, Status, Window, now};
 pub const EVERY: Duration = Duration::from_secs(30);
 
 /// How much of a rollout's end is read, and how many of the newest rollouts.
-const TAIL: u64 = 512 * 1024;
+pub(crate) const TAIL: u64 = 512 * 1024;
 const NEWEST: usize = 6;
 
 #[derive(Deserialize)]

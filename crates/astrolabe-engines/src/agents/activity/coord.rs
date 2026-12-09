@@ -424,7 +424,7 @@ fn expand_candidate_path(candidate: &Path, cwd: Option<&Path>) -> PathBuf {
 
 /// Normalizes a path by canonicalizing its longest existing ancestor and
 /// lexically resolving any remaining tail components.
-fn normalize_path(path: &Path) -> PathBuf {
+pub(crate) fn normalize_path(path: &Path) -> PathBuf {
     let lexical = lexical_normalize(path);
     if let Ok(canon) = std::fs::canonicalize(&lexical) {
         return canon;
@@ -444,6 +444,109 @@ fn normalize_path(path: &Path) -> PathBuf {
         }
     }
     lexical
+}
+
+/// Extracts normalized write-redirection file targets (`>`, `>>`, `&>`) from a
+/// shell command, tracking inline `cd <dir>` working-directory changes and
+/// nested `sh`/`bash`/`zsh -c` invocations.
+pub(crate) fn extract_shell_write_redirects(
+    command: &str,
+    base_cwd: Option<&Path>,
+    home: &Path,
+) -> Vec<PathBuf> {
+    fn walk(input: &str, mut effective_cwd: Option<PathBuf>, home: &Path, out: &mut Vec<PathBuf>) {
+        let tokens = tokenize_shell(input);
+        for segment in tokens.split(|t| matches!(t, ShellTok::Sep)) {
+            if segment.is_empty() {
+                continue;
+            }
+            let mut words: Vec<&str> = Vec::new();
+            let mut i = 0;
+            while i < segment.len() {
+                match &segment[i] {
+                    ShellTok::WriteRedir => {
+                        if let Some(ShellTok::Word(target)) = segment.get(i + 1) {
+                            if target.contains('$') {
+                                i += 2;
+                                continue;
+                            }
+                            let expanded = paths::expand_tilde(target, home);
+                            let resolved = if expanded.is_absolute() {
+                                expanded
+                            } else if let Some(dir) = effective_cwd.as_deref() {
+                                dir.join(expanded)
+                            } else {
+                                expanded
+                            };
+                            if resolved != Path::new("/dev") && !resolved.starts_with("/dev/") {
+                                let norm = normalize_path(&resolved);
+                                if !out.contains(&norm) {
+                                    out.push(norm);
+                                }
+                            }
+                            i += 2;
+                            continue;
+                        }
+                    }
+                    ShellTok::ReadRedir => {
+                        if matches!(segment.get(i + 1), Some(ShellTok::Word(_))) {
+                            i += 2;
+                            continue;
+                        }
+                    }
+                    ShellTok::Word(w) => words.push(w.as_str()),
+                    ShellTok::Sep => {}
+                }
+                i += 1;
+            }
+
+            let mut start = 0;
+            while start < words.len() {
+                let w = words[start];
+                if w == "env" || (w.contains('=') && !w.starts_with('/') && !w.starts_with('.')) {
+                    start += 1;
+                } else {
+                    break;
+                }
+            }
+            let cmd_words = &words[start..];
+            let Some(&raw_cmd) = cmd_words.first() else {
+                continue;
+            };
+            let cmd = Path::new(raw_cmd)
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or(raw_cmd);
+            let args = &cmd_words[1..];
+
+            match cmd {
+                "cd" => {
+                    if let Some(&dir_arg) = args.iter().find(|a| !a.starts_with('-')) {
+                        let expanded = paths::expand_tilde(dir_arg, home);
+                        effective_cwd = Some(if expanded.is_absolute() {
+                            normalize_path(&expanded)
+                        } else if let Some(cur) = effective_cwd.as_deref() {
+                            normalize_path(&cur.join(expanded))
+                        } else {
+                            normalize_path(&expanded)
+                        });
+                    }
+                }
+                "sh" | "bash" | "zsh" => {
+                    for pair in args.windows(2) {
+                        if pair[0].starts_with('-') && pair[0].contains('c') {
+                            walk(pair[1], effective_cwd.clone(), home, out);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    let mut out = Vec::new();
+    walk(command, base_cwd.map(Path::to_path_buf), home, &mut out);
+    out
 }
 
 fn lexical_normalize(path: &Path) -> PathBuf {
@@ -506,7 +609,9 @@ fn tokenize_shell(input: &str) -> Vec<ShellTok> {
             if ch == '"' {
                 in_double = false;
             } else if ch == '\\' {
-                if let Some(next) = chars.next() {
+                if let Some(next) = chars.next()
+                    && next != '\n'
+                {
                     cur.push(next);
                 }
             } else {
@@ -518,9 +623,15 @@ fn tokenize_shell(input: &str) -> Vec<ShellTok> {
             '\'' => in_single = true,
             '"' => in_double = true,
             '\\' => {
-                if let Some(next) = chars.next() {
+                if let Some(next) = chars.next()
+                    && next != '\n'
+                {
                     cur.push(next);
                 }
+            }
+            '(' | ')' => {
+                flush(&mut cur, &mut out);
+                out.push(ShellTok::Sep);
             }
             c if c.is_whitespace() => {
                 if c == '\n' {

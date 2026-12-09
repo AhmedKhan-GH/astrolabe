@@ -102,9 +102,20 @@ pub fn classify_command(
         return classify_agy(tail);
     }
 
+    let arg0_name = args
+        .first()
+        .and_then(|arg0| Path::new(arg0).file_name())
+        .and_then(|name| name.to_str())
+        .filter(|name| !name.is_empty());
+    let exe_name = exe
+        .and_then(|path| path.file_name())
+        .and_then(|name| name.to_str())
+        .filter(|name| !name.is_empty());
     let is_claude_exe =
         exe.is_some_and(|path| path.to_string_lossy().contains("/claude/versions/"));
-    if prog == Some("claude") || is_claude_exe {
+    let matches_claude =
+        prog == Some("claude") || (is_claude_exe && (arg0_name.is_none() || arg0_name == exe_name));
+    if matches_claude {
         return classify_claude(tail);
     }
 
@@ -420,7 +431,7 @@ fn classify_claude(tail: &[String]) -> Option<ClassifiedAgent> {
                 i += 1;
                 continue;
             }
-            if arg == "--safe-mode" {
+            if arg == "--safe-mode" || arg == "--ripgrep" {
                 return None;
             }
             if arg == "-m" || arg == "--model" {
@@ -1508,7 +1519,7 @@ mod tests {
         assert_eq!(direct_versioned.model.as_deref(), Some("claude-opus-4-6"));
         assert_eq!(direct_versioned.spawn_prompt, None);
 
-        // Quota probe with --safe-mode must be rejected.
+        // Quota probe with --safe-mode or embedded --ripgrep helper must be rejected.
         assert_eq!(
             classify_command(
                 Some(versioned_exe),
@@ -1519,6 +1530,31 @@ mod tests {
             ),
             None
         );
+        assert_eq!(
+            classify_command(
+                Some(versioned_exe),
+                &s(&["claude", "--ripgrep", "pattern"]),
+                Some(cwd),
+                probe(),
+                signin(),
+            ),
+            None
+        );
+
+        // Multi-call search utilities (`ugrep`, `rg`) backed by the versioned Claude binary must be rejected.
+        for helper in ["ugrep", "rg"] {
+            assert_eq!(
+                classify_command(
+                    Some(versioned_exe),
+                    &s(&[helper, "-G", "--ignore-files", "pattern"]),
+                    Some(cwd),
+                    probe(),
+                    signin(),
+                ),
+                None,
+                "multi-call helper {helper} on versioned claude binary must be excluded"
+            );
+        }
 
         // Non-agent Claude management subcommands must be rejected.
         for sub in [
