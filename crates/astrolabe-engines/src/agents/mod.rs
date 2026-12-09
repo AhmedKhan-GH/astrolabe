@@ -11,6 +11,7 @@ pub mod limits;
 pub mod model;
 pub mod paths;
 pub mod pty;
+pub mod signing;
 pub mod tools;
 pub mod zcode;
 

@@ -140,6 +140,8 @@ Xiaomi / MiMo stores the selected region and API key together as one Keychain JS
 
 When no Z.ai Coding Plan key is stored, Astrolabe reads the encrypted ZCode sign-in at most once per launch and keeps it in memory. A stored Z.ai Coding Plan key in Settings always takes precedence and skips ZCode Keychain access.
 
+When Astrolabe starts with an ad-hoc signature, a one-time `Bundle Signing` dialog explains why macOS repeats Keychain prompts after rebuilds. The dialog lists valid identities from `security find-identity -v -p codesigning`, or shows the Xcode certificate steps (`Settings`, `Accounts`, `Manage Certificates`) when none exist. After a selection, Astrolabe signs its bundle with `codesign --options runtime`, saves the identity in `~/Library/Application Support/Astrolabe/signing.toml`, and offers a relaunch. Users can reopen `Bundle Signing` at any time from `Settings`, and Astrolabe never creates or imports certificates.
+
 ## Demo Mode
 
 Start Astrolabe with `--demo --panel agents` to open the Agents panel directly with deterministic fixture data. Demo mode can also start from `astrolabe --demo` after a click on `Agents` in the sidebar.

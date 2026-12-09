@@ -5,6 +5,7 @@ mod accounts;
 mod activity;
 mod limits;
 mod ollama;
+mod signing_ui;
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -15,6 +16,7 @@ use astrolabe_engines::agents::{
     self, AccountState, AgentId, Cmd, Config, Engine, Provider, Shared, Status, UsageLevel, keychain, limits::xiaomi,
     paths,
 };
+use signing_ui::SigningController;
 use astrolabe_kit::{
     IconKind, Pane, SidebarItem, SidebarSection, StatusTone, color, font_size, primary_button, split_horizontal,
     split_vertical, status_chip, status_indicator, status_item, theme,
@@ -52,6 +54,11 @@ pub enum Click {
     WatchedFiles(bool),
     AddWatchedFile,
     RemoveWatchedFile(PathBuf),
+    BundleSigning(bool),
+    RefreshSigning,
+    SelectSigningIdentity(String),
+    SignInstalledBundle,
+    RelaunchSignedBundle,
 }
 
 pub struct AgentsPanel {
@@ -70,6 +77,7 @@ pub struct AgentsPanel {
     pub(crate) show_finished_gen: u64,
     pub(crate) watched_files_open: bool,
     pub(crate) watched_file_input: String,
+    pub(crate) signing: SigningController,
     pub(crate) logos: HashMap<&'static str, egui::TextureHandle>,
     pub(crate) icons: HashMap<PathBuf, egui::TextureHandle>,
     icon_tx: Sender<(PathBuf, egui::ColorImage)>,
@@ -81,7 +89,7 @@ impl AgentsPanel {
     pub fn live(ctx: &egui::Context) -> Self {
         let repaint = ctx.clone();
         let engine = Engine::start(Config::real(), move || repaint.request_repaint());
-        Self::with_engine(ctx, engine, false, None)
+        Self::with_signing(ctx, engine, false, None, SigningController::live(ctx))
     }
 
     pub fn demo(ctx: &egui::Context) -> Self {
@@ -91,6 +99,27 @@ impl AgentsPanel {
     }
 
     pub fn with_engine(ctx: &egui::Context, engine: Engine, demo: bool, fixed_now: Option<f64>) -> Self {
+        Self::with_signing(ctx, engine, demo, fixed_now, SigningController::demo())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_signing_backend(
+        ctx: &egui::Context,
+        engine: Engine,
+        demo: bool,
+        fixed_now: Option<f64>,
+        backend: std::sync::Arc<dyn agents::signing::SigningBackend>,
+    ) -> Self {
+        Self::with_signing(ctx, engine, demo, fixed_now, SigningController::with_backend_sync(backend))
+    }
+
+    fn with_signing(
+        ctx: &egui::Context,
+        engine: Engine,
+        demo: bool,
+        fixed_now: Option<f64>,
+        signing: SigningController,
+    ) -> Self {
         let (icon_tx, icon_rx) = channel();
         let logos = icons::AGENT_LOGOS
             .into_iter()
@@ -116,6 +145,7 @@ impl AgentsPanel {
             show_finished_gen: 0,
             watched_files_open: false,
             watched_file_input: String::new(),
+            signing,
             logos,
             icons: HashMap::new(),
             icon_tx,
@@ -134,6 +164,7 @@ impl AgentsPanel {
 
     pub fn tick(&mut self, ctx: &egui::Context) {
         self.shared = self.engine.snapshot();
+        self.signing.poll(ctx, self.demo);
         if !self.demo {
             self.load_icons(ctx);
             if self.focused_pane == AgentsPane::Activity && self.shared.activity.running_count() > 0 {
@@ -156,6 +187,7 @@ impl AgentsPanel {
                     self.settings_open = open;
                     if open {
                         self.watched_files_open = false;
+                        self.signing.open = false;
                     }
                     self.key_input.clear();
                 }
@@ -215,6 +247,7 @@ impl AgentsPanel {
                     self.watched_files_open = open;
                     if open {
                         self.settings_open = false;
+                        self.signing.open = false;
                     }
                     self.watched_file_input.clear();
                 }
@@ -251,12 +284,38 @@ impl AgentsPanel {
                         self.engine.send(Cmd::SetWatchedFiles(next));
                     }
                 }
+                Click::BundleSigning(open) => {
+                    self.signing.open = open;
+                    if open {
+                        self.settings_open = false;
+                        self.watched_files_open = false;
+                        self.signing.signed_relaunch_ready = false;
+                        self.signing.refresh_now(self.demo);
+                    } else {
+                        self.signing.status_error = None;
+                        self.signing.mark_prompt_dismissed();
+                    }
+                }
+                Click::RefreshSigning => {
+                    self.signing.refresh_now(self.demo);
+                }
+                Click::SelectSigningIdentity(fp) => {
+                    self.signing.selected_fingerprint = Some(fp);
+                    self.signing.status_error = None;
+                    self.signing.signed_relaunch_ready = false;
+                }
+                Click::SignInstalledBundle => {
+                    self.signing.sign_selected();
+                }
+                Click::RelaunchSignedBundle => {
+                    self.signing.relaunch();
+                }
             }
         }
     }
 
     pub fn keyboard(&mut self, ctx: &egui::Context, clicks: &mut Vec<Click>) {
-        if self.settings_open || self.watched_files_open {
+        if self.settings_open || self.watched_files_open || self.signing.open {
             return;
         }
         let shortcut = |m: Modifiers, k: K| ctx.input_mut(|i| i.consume_shortcut(&KeyboardShortcut::new(m, k)));
@@ -560,6 +619,8 @@ impl AgentsPanel {
                 ui.add_space(6.0);
                 ui.label(egui::RichText::new(e).size(font_size::MONO_SMALL).color(color::ERROR));
             }
+
+            self.settings_signing_section(ui, 440.0, clicks);
 
             ui.add_space(14.0);
             ui.horizontal(|ui| {

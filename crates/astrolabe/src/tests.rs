@@ -2103,3 +2103,149 @@ fn activity_live_map_spawn_exit_fade_parent_dimming_pinned_feed_and_show_finishe
     assert!(!h.state().agents.show_finished);
     assert_eq!(h.query_all_by_label("No Active Agents").count(), 2);
 }
+
+#[test]
+fn bundle_signing_one_time_adhoc_popup_xcode_steps_settings_entry_resign_and_relaunch() {
+    use std::sync::Arc;
+
+    use astrolabe_engines::agents::{
+        DEMO_NOW_SECS, Engine, demo_data,
+        signing::{
+            MemorySigningBackend, MemorySigningState, SignatureStatus, SigningConfig, SigningIdentity, load_config,
+        },
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    let config_path = dir.path().join("signing.toml");
+    let bundle_path = dir.path().join("Applications/Astrolabe.app");
+    std::fs::create_dir_all(&bundle_path).unwrap();
+
+    // 1. First ad-hoc launch with zero installed certificates shows the one-time popup and Xcode steps.
+    {
+        let backend = Arc::new(MemorySigningBackend::new(
+            MemorySigningState {
+                bundle_path: Some(bundle_path.clone()),
+                signature: SignatureStatus::AdHoc,
+                identities: Vec::new(),
+                identities_error: None,
+                config: SigningConfig::default(),
+                signed_calls: Vec::new(),
+                relaunched: Vec::new(),
+                resign_error: None,
+            },
+            Some(config_path.clone()),
+        ));
+        let backend_mount = backend.clone();
+        let mut h = Harness::builder().with_size(vec2(1440.0, 900.0)).with_pixels_per_point(1.0).build_eframe(
+            move |cc| {
+                let repos = ReposPanel::demo(&cc.egui_ctx);
+                let agents = AgentsPanel::with_signing_backend(
+                    &cc.egui_ctx,
+                    Engine::fixed(demo_data()),
+                    true,
+                    Some(DEMO_NOW_SECS),
+                    backend_mount,
+                );
+                AstrolabeApp::with_panels(cc, Panel::Repos, repos, agents)
+            },
+        );
+        h.run_steps(3);
+
+        assert!(h.state().agents.signing.open, "one-time popup must open automatically on first ad-hoc launch");
+        h.get_by_label("Ad-Hoc Signed");
+        h.get_by_label("No valid code-signing identities found");
+        h.get_by_label("1. Open Xcode and choose Xcode > Settings.");
+        h.get_by_label("2. Select Accounts, pick your Apple Account, and click Manage Certificates.");
+        h.get_by_label("3. Click + to create an Apple Development certificate, then click Refresh.");
+        h.get_by_label("Astrolabe never creates or imports certificates.");
+
+        let sign_btn = h.get_by_role_and_label(Role::Button, "Sign Bundle");
+        assert!(sign_btn.accesskit_node().is_disabled(), "Sign Bundle must be disabled when 0 identities exist");
+
+        h.get_by_role_and_label(Role::Button, "Close").click();
+        h.run_steps(2);
+        assert!(!h.state().agents.signing.open);
+        assert!(load_config(&config_path).adhoc_prompt_shown, "one-time prompt marker must persist to signing.toml");
+    }
+
+    // 2. Second ad-hoc launch does NOT reopen the popup automatically; Settings -> Bundle Signing reopens it.
+    let alpha = SigningIdentity {
+        fingerprint: "1111111111222222222233333333334444444444".into(),
+        name: "Apple Development: Synthetic Alpha (TEAM111111)".into(),
+    };
+    let beta = SigningIdentity {
+        fingerprint: "AAAAAAAAAABBBBBBBBBBCCCCCCCCCCDDDDDDDDDD".into(),
+        name: "Apple Development: Synthetic Beta (TEAM222222)".into(),
+    };
+    let backend = Arc::new(MemorySigningBackend::new(
+        MemorySigningState {
+            bundle_path: Some(bundle_path.clone()),
+            signature: SignatureStatus::AdHoc,
+            identities: Vec::new(),
+            identities_error: None,
+            config: SigningConfig::default(),
+            signed_calls: Vec::new(),
+            relaunched: Vec::new(),
+            resign_error: None,
+        },
+        Some(config_path.clone()),
+    ));
+    let backend_mount = backend.clone();
+    let mut h = Harness::builder().with_size(vec2(1440.0, 900.0)).with_pixels_per_point(1.0).build_eframe(move |cc| {
+        let repos = ReposPanel::demo(&cc.egui_ctx);
+        let agents = AgentsPanel::with_signing_backend(
+            &cc.egui_ctx,
+            Engine::fixed(demo_data()),
+            true,
+            Some(DEMO_NOW_SECS),
+            backend_mount,
+        );
+        AstrolabeApp::with_panels(cc, Panel::Agents, repos, agents)
+    });
+    h.run_steps(3);
+    assert!(!h.state().agents.signing.open, "second ad-hoc launch must not nag with popup again");
+
+    // Open Settings and click the Bundle Signing entry.
+    h.get_by_label("Settings").click();
+    h.run_steps(3);
+    assert!(h.state().agents.settings_open);
+    h.get_by_label("Ad-Hoc Signed");
+    h.get_by_role_and_label(Role::Button, "Bundle Signing").click();
+    h.run_steps(3);
+    assert!(!h.state().agents.settings_open);
+    assert!(h.state().agents.signing.open);
+
+    // Simulate creating the Apple Development certificate in Xcode, then clicking Refresh.
+    backend.update(|s| {
+        s.identities = vec![alpha.clone(), beta.clone()];
+    });
+    h.get_by_role_and_label(Role::Button, "Refresh").click();
+    h.run_steps(2);
+
+    h.get_by_label(&alpha.name);
+    h.get_by_label(&beta.name).click();
+    h.run_steps(2);
+    assert_eq!(h.state().agents.signing.selected_fingerprint.as_deref(), Some(beta.fingerprint.as_str()));
+
+    // Pick identity -> re-signs installed bundle, saves choice in signing.toml, and offers Relaunch Now.
+    h.get_by_role_and_label(Role::Button, "Sign Bundle").click();
+    h.run_steps(3);
+    assert!(h.state().agents.signing.signed_relaunch_ready);
+    h.get_by_label("Identity Signed");
+
+    let saved = load_config(&config_path);
+    assert_eq!(saved.identity.as_deref(), Some(beta.fingerprint.as_str()));
+    assert_eq!(saved.identity_name.as_deref(), Some(beta.name.as_str()));
+    assert!(saved.adhoc_prompt_shown);
+    backend.inspect(|s| {
+        assert_eq!(s.signed_calls, vec![(bundle_path.clone(), beta.clone())]);
+        assert!(s.relaunched.is_empty());
+    });
+
+    h.get_by_role_and_label(Role::Button, "Relaunch Now").click();
+    h.run_steps(2);
+    assert!(!h.state().agents.signing.open);
+    backend.inspect(|s| {
+        assert_eq!(s.relaunched, vec![bundle_path.clone()]);
+    });
+}

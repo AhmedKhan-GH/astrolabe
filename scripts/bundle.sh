@@ -61,8 +61,13 @@ for size in 16 32 128 256 512; do
 done
 iconutil -c icns "$iconset" -o "$app/Contents/Resources/AppIcon.icns"
 
-if [[ -n "${ASTROLABE_SIGN_IDENTITY:-}" ]]; then
-  codesign --force --deep --options runtime --sign "$ASTROLABE_SIGN_IDENTITY" "$app"
+signing_config="${ASTROLABE_SIGNING_CONFIG:-$HOME/Library/Application Support/Astrolabe/signing.toml}"
+sign_identity="${ASTROLABE_SIGN_IDENTITY:-}"
+if [[ -z "$sign_identity" && -f "$signing_config" ]]; then
+  sign_identity=$(awk -F'"' '/^[[:space:]]*identity[[:space:]]*=/{print $2; exit}' "$signing_config")
+fi
+if [[ -n "$sign_identity" && "$sign_identity" != "-" ]]; then
+  codesign --force --deep --options runtime --sign "$sign_identity" "$app"
 else
   codesign --force --deep --sign - "$app"
 fi

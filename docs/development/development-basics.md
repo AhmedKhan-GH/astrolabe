@@ -85,7 +85,7 @@ The suite verifies Git and query logic, provider parsers, Keychain caching, layo
 
 The script builds the release `astrolabe` binary and forwards extra CLI arguments directly to `cargo build`. It writes `${CARGO_TARGET_DIR:-target}/bundle/Astrolabe.app` (`target/bundle/Astrolabe.app` by default) with a validated `Info.plist` for macOS 13.0 or newer.
 
-The script calls `astrolabe --write-bundle-icon` to extract the canonical 1024 px Minerals PNG from `sternbild-tokens`, then builds `AppIcon.icns` with `sips` and `iconutil`. When `ASTROLABE_SIGN_IDENTITY` is set, `codesign` signs the bundle with `--options runtime` and that identity. Thus macOS Keychain keeps stable access across local rebuilds. When `ASTROLABE_SIGN_IDENTITY` is unset or empty, `codesign` applies an ad-hoc signature, and then verifies the signed bundle.
+The script calls `astrolabe --write-bundle-icon` to extract the canonical 1024 px Minerals PNG from `sternbild-tokens`, then builds `AppIcon.icns` with `sips` and `iconutil`. When `ASTROLABE_SIGN_IDENTITY` is set, `codesign` signs the bundle with `--options runtime` and that identity. When `ASTROLABE_SIGN_IDENTITY` is unset, the script reads `identity` from `~/Library/Application Support/Astrolabe/signing.toml` if a selection exists. Thus macOS Keychain keeps stable access across local rebuilds. Otherwise `codesign` applies an ad-hoc signature, and then verifies the signed bundle.
 
 ### Roadmap Check
 
