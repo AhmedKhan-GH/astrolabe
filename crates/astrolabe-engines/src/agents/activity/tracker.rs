@@ -12,10 +12,13 @@ use std::time::Instant;
 use crate::agents::activity::coord::{self, CoordinationTracker, FileTailWatcher, FileWatchEvent};
 use crate::agents::activity::link::{self, CodexCandidate, ProcOpenFiles};
 use crate::agents::activity::model::{
-    ActivitySnapshot, AgentId, AgentKind, AgentMessage, AgentNode, AgentRunState, FeedKind, LinkState, MessageKind,
+    ActivitySnapshot, AgentId, AgentKind, AgentMessage, AgentNode, AgentRunState, FeedKind,
+    LinkState, MessageKind,
 };
 use crate::agents::activity::process::{self, ProcEvent, ProcExit, ProcessTable, ProcessWatcher};
-use crate::agents::activity::readers::{FileAccess, FileTouch, SubagentSpawn, TranscriptDelta, TranscriptReader};
+use crate::agents::activity::readers::{
+    FileAccess, FileTouch, SubagentSpawn, TranscriptDelta, TranscriptReader,
+};
 use crate::agents::engine::Shared;
 use crate::agents::limits::codex::{self, RateLimits};
 use crate::agents::model::{Provider, now as epoch_now};
@@ -55,7 +58,9 @@ impl ActivityEnv {
             probe_dir: probe_dir.to_path_buf(),
             signin_dir: paths::signin_dir(),
             tmp_roots,
-            settings_file: Some(home.join("Library/Application Support/Astrolabe/agents/activity.toml")),
+            settings_file: Some(
+                home.join("Library/Application Support/Astrolabe/agents/activity.toml"),
+            ),
         }
     }
 }
@@ -132,9 +137,11 @@ impl ActivityPipeline {
     /// Replaces the watched coordination file list and optionally persists it
     /// to `env.settings_file`.
     pub fn set_watched_files(&mut self, files: Vec<PathBuf>, persist: bool) {
-        self.coord.set_watched_files(files, self.start_watched_at_end);
+        self.coord
+            .set_watched_files(files, self.start_watched_at_end);
         if persist && let Some(settings) = self.env.settings_file.as_deref() {
-            let _ = coord::save_watched_files(settings, &self.env.home, &self.coord.watched_files());
+            let _ =
+                coord::save_watched_files(settings, &self.env.home, &self.coord.watched_files());
         }
     }
 
@@ -206,7 +213,12 @@ impl ActivityPipeline {
         }
 
         let mut watch_files = self.coord.watched_files();
-        for node in self.procs.nodes().values().chain(self.subagent_nodes.values()) {
+        for node in self
+            .procs
+            .nodes()
+            .values()
+            .chain(self.subagent_nodes.values())
+        {
             if let Some(path) = node.link.path() {
                 let p = path.to_path_buf();
                 if !watch_files.contains(&p) {
@@ -220,7 +232,9 @@ impl ActivityPipeline {
 
     /// Returns updated Codex rate limits collected from tailed rollouts since the
     /// last call, clearing the dirty flag.
-    pub fn take_updated_codex_rate_limits(&mut self) -> Option<BTreeMap<String, (f64, RateLimits)>> {
+    pub fn take_updated_codex_rate_limits(
+        &mut self,
+    ) -> Option<BTreeMap<String, (f64, RateLimits)>> {
         if !self.codex_rate_limits_dirty || self.codex_rate_limits.is_empty() {
             return None;
         }
@@ -238,7 +252,11 @@ impl ActivityPipeline {
             .chain(self.subagent_nodes.values())
             .cloned()
             .collect();
-        agents.sort_by(|a, b| a.started_at.total_cmp(&b.started_at).then_with(|| a.id.cmp(&b.id)));
+        agents.sort_by(|a, b| {
+            a.started_at
+                .total_cmp(&b.started_at)
+                .then_with(|| a.id.cmp(&b.id))
+        });
         ActivitySnapshot {
             agents,
             messages: self.messages.clone(),
@@ -287,7 +305,10 @@ impl ActivityPipeline {
 
         let mut get_open = |pid: Option<u32>, running: bool| -> ProcOpenFiles {
             if running && let Some(pid) = pid {
-                open_cache.entry(pid).or_insert_with(|| open_lookup(pid)).clone()
+                open_cache
+                    .entry(pid)
+                    .or_insert_with(|| open_lookup(pid))
+                    .clone()
             } else {
                 ProcOpenFiles::default()
             }
@@ -348,7 +369,9 @@ impl ActivityPipeline {
             .procs
             .nodes()
             .iter()
-            .filter(|(_, node)| node.state == AgentRunState::Running && node.cwd.is_none() && node.link.is_linked())
+            .filter(|(_, node)| {
+                node.state == AgentRunState::Running && node.cwd.is_none() && node.link.is_linked()
+            })
             .filter_map(|(id, node)| Some((id.clone(), node.pid?)))
             .collect();
         for (id, pid) in missing_cwd {
@@ -445,7 +468,10 @@ impl ActivityPipeline {
                 let Some(owner) = self.procs.resolve_owner_agent(pid) else {
                     continue;
                 };
-                let open = open_cache.entry(pid).or_insert_with(|| open_lookup(pid)).clone();
+                let open = open_cache
+                    .entry(pid)
+                    .or_insert_with(|| open_lookup(pid))
+                    .clone();
                 for file in &open.files {
                     if file.path == Path::new("/dev") || file.path.starts_with("/dev/") {
                         continue;
@@ -463,9 +489,13 @@ impl ActivityPipeline {
                             access,
                             at: Some(now),
                         };
-                        let emitted =
-                            self.coord
-                                .record_touch(&owner, open.cwd.as_deref(), &touch, now, &mut self.next_msg_id);
+                        let emitted = self.coord.record_touch(
+                            &owner,
+                            open.cwd.as_deref(),
+                            &touch,
+                            now,
+                            &mut self.next_msg_id,
+                        );
                         self.messages.extend(emitted);
                     }
                 }
@@ -476,20 +506,34 @@ impl ActivityPipeline {
         }
     }
 
-    fn poll_one_reader(&mut self, id: &AgentId, kind: AgentKind, path: &Path, now: f64) -> Option<TranscriptDelta> {
+    fn poll_one_reader(
+        &mut self,
+        id: &AgentId,
+        kind: AgentKind,
+        path: &Path,
+        now: f64,
+    ) -> Option<TranscriptDelta> {
         let replace = self
             .readers
             .get(id)
             .is_none_or(|(prev_path, reader)| prev_path != path || reader.kind() != kind);
         if replace {
-            self.readers
-                .insert(id.clone(), (path.to_path_buf(), TranscriptReader::new(kind)));
+            self.readers.insert(
+                id.clone(),
+                (path.to_path_buf(), TranscriptReader::new(kind)),
+            );
         }
         let (_, reader) = self.readers.get_mut(id)?;
         reader.poll(path, now).ok()
     }
 
-    fn apply_transcript_delta(&mut self, id: &AgentId, is_subagent: bool, delta: TranscriptDelta, now: f64) {
+    fn apply_transcript_delta(
+        &mut self,
+        id: &AgentId,
+        is_subagent: bool,
+        delta: TranscriptDelta,
+        now: f64,
+    ) {
         let explicit_failed = self.explicit_failures.contains(id);
         let (node_cwd, node_model, node_link_path) = {
             let node_opt = if is_subagent {
@@ -543,9 +587,13 @@ impl ActivityPipeline {
 
         for touch in &delta.file_touches {
             let touch_now = touch.at.unwrap_or(now);
-            let emitted = self
-                .coord
-                .record_touch(id, node_cwd.as_deref(), touch, touch_now, &mut self.next_msg_id);
+            let emitted = self.coord.record_touch(
+                id,
+                node_cwd.as_deref(),
+                touch,
+                touch_now,
+                &mut self.next_msg_id,
+            );
             self.messages.extend(emitted);
         }
         for (cmd_at, cmd) in &delta.command_texts {
@@ -587,7 +635,11 @@ impl ActivityPipeline {
         let sub_node_id = if let Some(existing) = self.subagent_by_tool.get(&key) {
             existing.clone()
         } else {
-            let suffix = sub.agent_id.as_deref().filter(|s| !s.is_empty()).unwrap_or(&key.1);
+            let suffix = sub
+                .agent_id
+                .as_deref()
+                .filter(|s| !s.is_empty())
+                .unwrap_or(&key.1);
             let id = AgentId::new(format!("sub:{parent_id}:{suffix}"));
             self.subagent_by_tool.insert(key, id.clone());
             id
@@ -620,7 +672,10 @@ impl ActivityPipeline {
                     .filter(|s| !s.is_empty())
                     .unwrap_or("Claude Subagent")
                     .to_owned(),
-                model: sub.model.clone().or_else(|| parent_model.map(str::to_owned)),
+                model: sub
+                    .model
+                    .clone()
+                    .or_else(|| parent_model.map(str::to_owned)),
                 state: AgentRunState::Running,
                 started_at: sub.at,
                 ended_at: None,
@@ -630,7 +685,12 @@ impl ActivityPipeline {
                 feed: Vec::new(),
             });
 
-        if let Some(desc) = sub.description.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(desc) = sub
+            .description
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
             node.label = desc.to_owned();
         }
         if let Some(model) = sub.model.as_deref().filter(|s| !s.is_empty()) {
@@ -647,7 +707,8 @@ impl ActivityPipeline {
         }
 
         if !node.link.is_linked() {
-            let resolved = resolve_subagent_link(&hint_snapshot, &self.env.home, &self.env.tmp_roots);
+            let resolved =
+                resolve_subagent_link(&hint_snapshot, &self.env.home, &self.env.tmp_roots);
             if resolved.is_linked() {
                 node.link = resolved;
             }
@@ -664,7 +725,11 @@ impl ActivityPipeline {
         }
 
         if !self.spawn_emitted.contains(&sub_node_id)
-            && let Some(prompt) = sub.prompt.as_deref().map(str::trim).filter(|s| !s.is_empty())
+            && let Some(prompt) = sub
+                .prompt
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
         {
             self.spawn_emitted.insert(sub_node_id.clone());
             let id = self.next_msg_id;
@@ -737,7 +802,12 @@ impl ActivityPipeline {
                 .iter()
                 .find(|item| item.kind == FeedKind::Prompt && !item.text.trim().is_empty())
             {
-                pending.push((item.at, parent_id.clone(), node.id.clone(), item.text.trim().to_owned()));
+                pending.push((
+                    item.at,
+                    parent_id.clone(),
+                    node.id.clone(),
+                    item.text.trim().to_owned(),
+                ));
             }
         }
 
@@ -828,7 +898,11 @@ pub struct ActivityTracker;
 
 impl ActivityTracker {
     /// Starts the `"agent-activity"` background thread and returns its control handle.
-    pub fn start(env: ActivityEnv, shared: Arc<Mutex<Shared>>, notify: Arc<dyn Fn() + Send + Sync>) -> ActivityHandle {
+    pub fn start(
+        env: ActivityEnv,
+        shared: Arc<Mutex<Shared>>,
+        notify: Arc<dyn Fn() + Send + Sync>,
+    ) -> ActivityHandle {
         let (tx, rx) = mpsc::channel();
         let watcher_tx = tx.clone();
         let thread = thread::Builder::new()
@@ -873,9 +947,14 @@ fn publish_snapshot(
                 }
             }
             let max_at = merged.values().map(|(at, _)| *at).fold(0.0_f64, f64::max);
-            let prev_at = guard.limits.get(&Provider::Codex).map_or(0.0, |limit| limit.checked_at);
+            let prev_at = guard
+                .limits
+                .get(&Provider::Codex)
+                .map_or(0.0, |limit| limit.checked_at);
             if !merged.is_empty() && max_at > prev_at {
-                guard.limits.insert(Provider::Codex, codex::to_limit(&merged, now));
+                guard
+                    .limits
+                    .insert(Provider::Codex, codex::to_limit(&merged, now));
                 updated_shared = true;
             }
         }
@@ -957,7 +1036,14 @@ fn run_tracker_loop(
 
     let mut last_targets: Option<(Vec<PathBuf>, Vec<PathBuf>)> = None;
     sync_watch_targets(&pipeline, &mut file_watcher, &mut last_targets, true);
-    publish_snapshot(&env, &mut pipeline, &shared, &notify, &mut last_published, epoch_now());
+    publish_snapshot(
+        &env,
+        &mut pipeline,
+        &shared,
+        &notify,
+        &mut last_published,
+        epoch_now(),
+    );
 
     let proc_tx = watcher_tx;
     let proc_watcher = ProcessWatcher::start(Box::new(move |events| {
@@ -970,9 +1056,20 @@ fn run_tracker_loop(
         let obs = process::snapshot_once();
         let live_pids: HashSet<u32> = obs.iter().map(|p| p.pid).collect();
         pipeline.reconcile_live_pids(&live_pids, now);
-        pipeline.ingest_processes(obs.into_iter().map(ProcEvent::Upsert), link::inspect_open_files, now);
+        pipeline.ingest_processes(
+            obs.into_iter().map(ProcEvent::Upsert),
+            link::inspect_open_files,
+            now,
+        );
         sync_watch_targets(&pipeline, &mut file_watcher, &mut last_targets, true);
-        publish_snapshot(&env, &mut pipeline, &shared, &notify, &mut last_published, now);
+        publish_snapshot(
+            &env,
+            &mut pipeline,
+            &shared,
+            &notify,
+            &mut last_published,
+            now,
+        );
     }
 
     let mut next_reconcile = Instant::now() + process::RECONCILE_EVERY;
@@ -1035,7 +1132,14 @@ fn run_tracker_loop(
             file_poll_due = None;
             next_reconcile = Instant::now() + process::RECONCILE_EVERY;
             sync_watch_targets(&pipeline, &mut file_watcher, &mut last_targets, true);
-            publish_snapshot(&env, &mut pipeline, &shared, &notify, &mut last_published, now_epoch);
+            publish_snapshot(
+                &env,
+                &mut pipeline,
+                &shared,
+                &notify,
+                &mut last_published,
+                now_epoch,
+            );
         } else if !batch.proc_events.is_empty() {
             pipeline.ingest_processes(batch.proc_events, link::inspect_open_files, now_epoch);
             file_poll_due = None;
@@ -1045,7 +1149,14 @@ fn run_tracker_loop(
                 &mut last_targets,
                 batch.need_target_resync,
             );
-            publish_snapshot(&env, &mut pipeline, &shared, &notify, &mut last_published, now_epoch);
+            publish_snapshot(
+                &env,
+                &mut pipeline,
+                &shared,
+                &notify,
+                &mut last_published,
+                now_epoch,
+            );
         } else if batch.need_poll_now {
             pipeline.poll_files_with(link::inspect_open_files, now_epoch);
             file_poll_due = None;
@@ -1055,7 +1166,14 @@ fn run_tracker_loop(
                 &mut last_targets,
                 batch.need_target_resync,
             );
-            publish_snapshot(&env, &mut pipeline, &shared, &notify, &mut last_published, now_epoch);
+            publish_snapshot(
+                &env,
+                &mut pipeline,
+                &shared,
+                &notify,
+                &mut last_published,
+                now_epoch,
+            );
         } else if batch.need_target_resync {
             sync_watch_targets(&pipeline, &mut file_watcher, &mut last_targets, true);
         }
@@ -1093,7 +1211,9 @@ mod tests {
         let env = test_env(&root);
         let workspace = root.join("workspace");
         let agy_log = workspace.join("workers/worker-1.log");
-        let presence_lock = env.home.join(".gemini/antigravity-cli/presence/conv-1.lock");
+        let presence_lock = env
+            .home
+            .join(".gemini/antigravity-cli/presence/conv-1.lock");
         let board = workspace.join("BOARD.md");
         let claude_proj = env
             .home
@@ -1219,7 +1339,11 @@ mod tests {
 
         pipeline.poll_files_with(open_lookup, 1_700_000_025.0);
         let snap2 = pipeline.snapshot();
-        let agy_node = snap2.agents.iter().find(|a| a.kind == AgentKind::Agy).unwrap();
+        let agy_node = snap2
+            .agents
+            .iter()
+            .find(|a| a.kind == AgentKind::Agy)
+            .unwrap();
         assert!(
             agy_node.feed.is_empty(),
             "partial JSONL line without newline must not appear in feed yet"
@@ -1242,7 +1366,11 @@ mod tests {
 
         pipeline.poll_files_with(open_lookup, 1_700_000_026.0);
         let snap3 = pipeline.snapshot();
-        let agy_node = snap3.agents.iter().find(|a| a.kind == AgentKind::Agy).unwrap();
+        let agy_node = snap3
+            .agents
+            .iter()
+            .find(|a| a.kind == AgentKind::Agy)
+            .unwrap();
         assert_eq!(agy_node.feed.len(), 2);
         assert_eq!(agy_node.feed[0].kind, FeedKind::ToolCall);
         assert_eq!(agy_node.feed[1].kind, FeedKind::ToolResult);
@@ -1261,17 +1389,31 @@ mod tests {
         pipeline.reconcile_live_pids(&HashSet::from([6100]), 1_700_000_030.0);
         let snap4 = pipeline.snapshot();
         assert_eq!(
-            snap4.agents.iter().find(|a| a.kind == AgentKind::Agy).unwrap().state,
+            snap4
+                .agents
+                .iter()
+                .find(|a| a.kind == AgentKind::Agy)
+                .unwrap()
+                .state,
             AgentRunState::Died
         );
         {
             let mut f = OpenOptions::new().append(true).open(&agy_log).unwrap();
-            writeln!(f, r#"{{"event":"result","status":"SUCCESS","response":"Done"}}"#).unwrap();
+            writeln!(
+                f,
+                r#"{{"event":"result","status":"SUCCESS","response":"Done"}}"#
+            )
+            .unwrap();
         }
         pipeline.poll_files_with(open_lookup, 1_700_000_031.0);
         let snap5 = pipeline.snapshot();
         assert_eq!(
-            snap5.agents.iter().find(|a| a.kind == AgentKind::Agy).unwrap().state,
+            snap5
+                .agents
+                .iter()
+                .find(|a| a.kind == AgentKind::Agy)
+                .unwrap()
+                .state,
             AgentRunState::Finished
         );
     }
@@ -1309,7 +1451,10 @@ mod tests {
             thread::sleep(Duration::from_millis(20));
         }
 
-        assert_eq!(shared.lock().unwrap().activity.watched_files, vec![board.clone()]);
+        assert_eq!(
+            shared.lock().unwrap().activity.watched_files,
+            vec![board.clone()]
+        );
         assert!(notifications.load(Ordering::SeqCst) >= 1);
 
         let settings = env.settings_file.as_ref().unwrap();
@@ -1450,7 +1595,12 @@ mod tests {
         pipeline.poll_files_with(open_lookup, start + 11.0);
         let after = pipeline.snapshot();
         assert_eq!(
-            after.agents.iter().find(|a| a.pid == Some(7200)).unwrap().state,
+            after
+                .agents
+                .iter()
+                .find(|a| a.pid == Some(7200))
+                .unwrap()
+                .state,
             AgentRunState::Died
         );
     }

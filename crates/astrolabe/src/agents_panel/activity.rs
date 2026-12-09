@@ -5,16 +5,17 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
 use astrolabe_engines::agents::{
-    self, ActivitySnapshot, AgentId, AgentMessage, AgentNode, AgentRunState, FeedItem, FeedKind, MessageKind, paths,
+    self, ActivitySnapshot, AgentId, AgentMessage, AgentNode, AgentRunState, FeedItem, FeedKind,
+    MessageKind, paths,
 };
 use astrolabe_kit::sternbild_tokens::{motion, space};
 use astrolabe_kit::{
-    Pane, StatusTone, color, draw, font_size, metric, paint_status_chip, pane_child, primary_button, split_horizontal,
-    split_vertical, status_chip_size, theme,
+    Pane, StatusTone, color, draw, font_size, metric, paint_status_chip, pane_child,
+    primary_button, split_horizontal, split_vertical, status_chip_size, theme,
 };
 use egui::{
-    Align, Color32, CursorIcon, FontId, Layout, Pos2, Rect, RichText, ScrollArea, Sense, Shape, Stroke, Ui, UiBuilder,
-    Vec2, pos2, vec2,
+    Align, Color32, CursorIcon, FontId, Layout, Pos2, Rect, RichText, ScrollArea, Sense, Shape,
+    Stroke, Ui, UiBuilder, Vec2, pos2, vec2,
 };
 
 use super::{AgentsPanel, Click, ICON, PAD};
@@ -64,7 +65,11 @@ pub(crate) fn eval_cubic_bezier(control: [f32; 4], u: f32) -> f32 {
             hi = t;
         }
         let dx = sample_dx(t);
-        let candidate = if dx.abs() > 1e-6 { t - err / dx } else { 0.5 * (lo + hi) };
+        let candidate = if dx.abs() > 1e-6 {
+            t - err / dx
+        } else {
+            0.5 * (lo + hi)
+        };
         t = if candidate > lo && candidate < hi {
             candidate
         } else {
@@ -184,7 +189,11 @@ pub(crate) fn compute_graph_layout(
                 .floor();
             let rect = Rect::from_min_size(pos2(x, top), vec2(node_w, node_h));
             by_id.insert(snapshot.agents[agent_idx].id.clone(), rect);
-            nodes.push(PlacedNode { agent_idx, depth, rect });
+            nodes.push(PlacedNode {
+                agent_idx,
+                depth,
+                rect,
+            });
         }
     }
 
@@ -269,7 +278,11 @@ fn agent_tooltip(node: &AgentNode, now: f64) -> String {
     lines.push(format!("State: {}", node.state.label()));
     lines.push(format!(
         "Link: {}",
-        if node.link.is_linked() { "Linked" } else { "Unlinked" }
+        if node.link.is_linked() {
+            "Linked"
+        } else {
+            "Unlinked"
+        }
     ));
     lines.push(format!("Age: {}", agents::elapsed(node.age_secs(now))));
     lines.join("\n")
@@ -287,7 +300,13 @@ fn continues_at_depth(rows: &[(usize, usize)], pos: usize, target_depth: usize) 
     false
 }
 
-fn paint_directed_edge(painter: &egui::Painter, p0: Pos2, p1: Pos2, edge_color: Color32, scale: f32) {
+fn paint_directed_edge(
+    painter: &egui::Painter,
+    p0: Pos2,
+    p1: Pos2,
+    edge_color: Color32,
+    scale: f32,
+) {
     let delta = p1 - p0;
     let len = delta.length();
     if len < 2.0 {
@@ -300,14 +319,22 @@ fn paint_directed_edge(painter: &egui::Painter, p0: Pos2, p1: Pos2, edge_color: 
     let shaft_end = p1 - dir * head_len;
     painter.line_segment([p0, shaft_end], Stroke::new(metric::RULE, edge_color));
     painter.add(Shape::convex_polygon(
-        vec![p1, shaft_end + perp * head_half_w, shaft_end - perp * head_half_w],
+        vec![
+            p1,
+            shaft_end + perp * head_half_w,
+            shaft_end - perp * head_half_w,
+        ],
         edge_color,
         Stroke::NONE,
     ));
 }
 
 fn paint_centered_muted(ui: &mut Ui, rect: Rect, text: &str) {
-    let resp = ui.interact(rect, ui.scope_id().with(("activity_empty", text)), Sense::hover());
+    let resp = ui.interact(
+        rect,
+        ui.scope_id().with(("activity_empty", text)),
+        Sense::hover(),
+    );
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, text));
     theme::paint_job(
         ui.painter(),
@@ -343,7 +370,9 @@ impl TreeColumns {
         let left_start = (rect.left() + pad).floor();
         let rem = (state_l - gap - left_start).max(2.0);
         let agent_w = (rem * 0.62).floor().max(1.0);
-        let agent_r = (left_start + agent_w).min(state_l - gap).max(left_start + 1.0);
+        let agent_r = (left_start + agent_w)
+            .min(state_l - gap)
+            .max(left_start + 1.0);
         let model_l = (agent_r + gap).min(state_l - gap).floor();
         let model_r = (state_l - gap).max(model_l + 1.0);
 
@@ -405,7 +434,9 @@ impl AgentsPanel {
             .is_some_and(|id| activity.agent(id).is_some());
         if !still_present {
             let rows = activity.tree_rows();
-            self.selected_agent = rows.first().map(|&(idx, _)| activity.agents[idx].id.clone());
+            self.selected_agent = rows
+                .first()
+                .map(|&(idx, _)| activity.agents[idx].id.clone());
         }
     }
 
@@ -434,7 +465,12 @@ impl AgentsPanel {
     }
 
     /// Renders the three-pane Agents Activity workspace (`Spawn Tree`, `Message Flow`, `Live Feed`).
-    pub(super) fn show_activity_workspace(&mut self, ui: &mut Ui, workspace: Rect, clicks: &mut Vec<Click>) {
+    pub(super) fn show_activity_workspace(
+        &mut self,
+        ui: &mut Ui,
+        workspace: Rect,
+        clicks: &mut Vec<Click>,
+    ) {
         self.ensure_selected_agent();
         let now = self.now();
         let scale = theme::text_scale(ui.ctx());
@@ -474,7 +510,10 @@ impl AgentsPanel {
                 self.message_flow_body(ui, &tree_rows, in_flight, now, scale, clicks);
             });
 
-        let selected_node = self.selected_agent.as_ref().and_then(|id| activity.agent(id));
+        let selected_node = self
+            .selected_agent
+            .as_ref()
+            .and_then(|id| activity.agent(id));
         let feed_meta = match selected_node {
             Some(node) if !node.link.is_linked() => "UNLINKED".to_owned(),
             Some(node) => format!("{} EVENTS", node.feed.len()),
@@ -508,10 +547,17 @@ impl AgentsPanel {
             .max(76.0 * scale);
 
         // Sticky column header strip.
-        let (head, _) = ui.allocate_exact_size(vec2(width, metric::TABLE_HEADER * scale), Sense::hover());
+        let (head, _) =
+            ui.allocate_exact_size(vec2(width, metric::TABLE_HEADER * scale), Sense::hover());
         let cols = TreeColumns::compute(head, state_w, scale);
         let p = ui.painter();
-        draw::rule_h(p, head.left(), head.right(), head.bottom() - 1.0, color::RULE);
+        draw::rule_h(
+            p,
+            head.left(),
+            head.right(),
+            head.bottom() - 1.0,
+            color::RULE,
+        );
 
         for (label, (left, right), align) in [
             ("Agent", cols.agent, Align::Min),
@@ -520,7 +566,13 @@ impl AgentsPanel {
             ("Age", cols.age, Align::Max),
         ] {
             let cell = Rect::from_min_max(pos2(left, head.top()), pos2(right, head.bottom() - 1.0));
-            theme::paint_job(p, cell, theme::label_job(label, color::SECONDARY), align, true);
+            theme::paint_job(
+                p,
+                cell,
+                theme::label_job(label, color::SECONDARY),
+                align,
+                true,
+            );
         }
 
         if tree_rows.is_empty() {
@@ -548,7 +600,12 @@ impl AgentsPanel {
 
                     let (rect, resp) = ui.allocate_exact_size(vec2(w, row_h), Sense::click());
                     resp.widget_info(|| {
-                        egui::WidgetInfo::selected(egui::Role::Button, true, is_selected, row_label.clone())
+                        egui::WidgetInfo::selected(
+                            egui::Role::Button,
+                            true,
+                            is_selected,
+                            row_label.clone(),
+                        )
                     });
 
                     let rcols = TreeColumns::compute(rect, state_w, scale);
@@ -557,14 +614,23 @@ impl AgentsPanel {
                     if is_selected {
                         p.rect_filled(rect, 0.0, color::SELECTED);
                         p.rect_filled(
-                            Rect::from_min_size(rect.min, vec2(metric::SELECTION_BAR, rect.height())),
+                            Rect::from_min_size(
+                                rect.min,
+                                vec2(metric::SELECTION_BAR, rect.height()),
+                            ),
                             0.0,
                             color::BRONZE,
                         );
                     } else if resp.hovered() {
                         p.rect_filled(rect, 0.0, color::PLATE_HOVER);
                     }
-                    draw::rule_h(&p, rect.left(), rect.right(), rect.bottom() - 1.0, color::RULE_FAINT);
+                    draw::rule_h(
+                        &p,
+                        rect.left(),
+                        rect.right(),
+                        rect.bottom() - 1.0,
+                        color::RULE_FAINT,
+                    );
 
                     // Tree elbow connectors for child rows.
                     let indent_x = (depth as f32) * indent_step;
@@ -575,11 +641,19 @@ impl AgentsPanel {
                                     + pad
                                     + ((anc_depth - 1) as f32) * indent_step
                                     + (indent_step * 0.5).floor();
-                                draw::rule_v(&p, anc_x, rect.top(), rect.bottom(), color::RULE_FAINT);
+                                draw::rule_v(
+                                    &p,
+                                    anc_x,
+                                    rect.top(),
+                                    rect.bottom(),
+                                    color::RULE_FAINT,
+                                );
                             }
                         }
-                        let branch_x =
-                            rect.left() + pad + ((depth - 1) as f32) * indent_step + (indent_step * 0.5).floor();
+                        let branch_x = rect.left()
+                            + pad
+                            + ((depth - 1) as f32) * indent_step
+                            + (indent_step * 0.5).floor();
                         let stem_bottom = if continues_at_depth(tree_rows, row_pos, depth) {
                             rect.bottom()
                         } else {
@@ -591,31 +665,47 @@ impl AgentsPanel {
                     }
 
                     // Agent cell: provider icon + label + optional PID + optional Unlinked tag.
-                    let tile_left = (rcols.agent.0 + indent_x).min((rcols.agent.1 - icon_size).max(rcols.agent.0));
+                    let tile_left = (rcols.agent.0 + indent_x)
+                        .min((rcols.agent.1 - icon_size).max(rcols.agent.0));
                     let tile_rect = Rect::from_center_size(
                         pos2(tile_left + icon_size * 0.5, rect.center().y),
                         Vec2::splat(icon_size),
                     );
-                    self.paint_tile(ui, tile_rect, self.provider_icon(node.kind.provider()), &node.label);
+                    self.paint_tile(
+                        ui,
+                        tile_rect,
+                        self.provider_icon(node.kind.provider()),
+                        &node.label,
+                    );
 
                     let text_left = tile_rect.right() + space::S2 * scale * 0.75;
                     let text_right = rcols.agent.1.max(text_left + 1.0);
                     let unlinked = !node.link.is_linked();
-                    let name_ink = if is_selected { color::BRONZE } else { color::PARCHMENT };
+                    let name_ink = if is_selected {
+                        color::BRONZE
+                    } else {
+                        color::PARCHMENT
+                    };
 
                     let pid_str = node.pid.map(|pid| format!("· {pid}"));
-                    let name_w_est =
-                        theme::job_width(ui, theme::sans_job(&node.label, font_size::BODY, name_ink, is_selected));
+                    let name_w_est = theme::job_width(
+                        ui,
+                        theme::sans_job(&node.label, font_size::BODY, name_ink, is_selected),
+                    );
                     let pid_w_est = pid_str.as_deref().map_or(0.0, |s| {
-                        theme::job_width(ui, theme::mono_job(s, font_size::CHIP, color::SECONDARY)) + 5.0
+                        theme::job_width(ui, theme::mono_job(s, font_size::CHIP, color::SECONDARY))
+                            + 5.0
                     });
                     let unlinked_w_est = if unlinked {
-                        theme::job_width(ui, theme::sans_job("Unlinked", font_size::CHIP, color::FAINT, false)) + 6.0
+                        theme::job_width(
+                            ui,
+                            theme::sans_job("Unlinked", font_size::CHIP, color::FAINT, false),
+                        ) + 6.0
                     } else {
                         0.0
                     };
-                    let inline_unlinked =
-                        unlinked && (text_left + name_w_est + pid_w_est + unlinked_w_est <= text_right);
+                    let inline_unlinked = unlinked
+                        && (text_left + name_w_est + pid_w_est + unlinked_w_est <= text_right);
                     let stacked_unlinked = unlinked && !inline_unlinked;
 
                     let line1_rect = if stacked_unlinked {
@@ -624,7 +714,10 @@ impl AgentsPanel {
                             pos2(text_right, rect.center().y + 1.0),
                         )
                     } else {
-                        Rect::from_min_max(pos2(text_left, rect.top()), pos2(text_right, rect.bottom() - 1.0))
+                        Rect::from_min_max(
+                            pos2(text_left, rect.top()),
+                            pos2(text_right, rect.bottom() - 1.0),
+                        )
                     };
 
                     let painted_name_w = theme::paint_job(
@@ -638,7 +731,8 @@ impl AgentsPanel {
                     if let Some(pid_text) = &pid_str
                         && cursor_x + 18.0 < text_right
                     {
-                        let pid_rect = Rect::from_min_max(pos2(cursor_x, line1_rect.top()), line1_rect.max);
+                        let pid_rect =
+                            Rect::from_min_max(pos2(cursor_x, line1_rect.top()), line1_rect.max);
                         let pw = theme::paint_job(
                             &p,
                             pid_rect,
@@ -649,7 +743,8 @@ impl AgentsPanel {
                         cursor_x += pw + 6.0;
                     }
                     if inline_unlinked && cursor_x + 20.0 < text_right {
-                        let tag_rect = Rect::from_min_max(pos2(cursor_x, line1_rect.top()), line1_rect.max);
+                        let tag_rect =
+                            Rect::from_min_max(pos2(cursor_x, line1_rect.top()), line1_rect.max);
                         theme::paint_job(
                             &p,
                             tag_rect,
@@ -658,8 +753,10 @@ impl AgentsPanel {
                             true,
                         );
                     } else if stacked_unlinked {
-                        let line2_rect =
-                            Rect::from_min_max(pos2(text_left, rect.center().y), pos2(text_right, rect.bottom() - 2.0));
+                        let line2_rect = Rect::from_min_max(
+                            pos2(text_left, rect.center().y),
+                            pos2(text_right, rect.bottom() - 2.0),
+                        );
                         theme::paint_job(
                             &p,
                             line2_rect,
@@ -701,8 +798,10 @@ impl AgentsPanel {
                     );
 
                     // Age cell.
-                    let age_rect =
-                        Rect::from_min_max(pos2(rcols.age.0, rect.top()), pos2(rcols.age.1, rect.bottom() - 1.0));
+                    let age_rect = Rect::from_min_max(
+                        pos2(rcols.age.0, rect.top()),
+                        pos2(rcols.age.1, rect.bottom() - 1.0),
+                    );
                     let age_text = agents::elapsed(node.age_secs(now));
                     theme::paint_job(
                         &p,
@@ -748,7 +847,10 @@ impl AgentsPanel {
             table_rect.top(),
             color::RULE,
         );
-        let table_inner = Rect::from_min_max(pos2(table_rect.left(), table_rect.top() + 1.0), table_rect.max);
+        let table_inner = Rect::from_min_max(
+            pos2(table_rect.left(), table_rect.top() + 1.0),
+            table_rect.max,
+        );
         pane_child(ui, "activity_flow_table", table_inner, |ui| {
             self.message_flow_table(ui, now, scale, clicks);
         });
@@ -780,7 +882,10 @@ impl AgentsPanel {
         );
         paint_graph_legend(ui, &p, legend_rect, scale);
 
-        let canvas_rect = Rect::from_min_max(pos2(graph_rect.left(), legend_rect.bottom()), graph_rect.max);
+        let canvas_rect = Rect::from_min_max(
+            pos2(graph_rect.left(), legend_rect.bottom()),
+            graph_rect.max,
+        );
         let activity = &self.shared.activity;
         if activity.agents.is_empty() {
             paint_centered_muted(ui, canvas_rect, "No Active Agents");
@@ -794,11 +899,16 @@ impl AgentsPanel {
         let mut spawn_pairs: HashSet<(&AgentId, &AgentId)> = HashSet::new();
         for node in &activity.agents {
             if let Some(parent_id) = &node.parent_id
-                && let (Some(&from_rect), Some(&to_rect)) = (layout.by_id.get(parent_id), layout.by_id.get(&node.id))
+                && let (Some(&from_rect), Some(&to_rect)) =
+                    (layout.by_id.get(parent_id), layout.by_id.get(&node.id))
             {
                 spawn_pairs.insert((parent_id, &node.id));
                 let incident = selected_id.is_some_and(|s| s == parent_id || s == &node.id);
-                let edge_color = if incident { color::PARCHMENT } else { color::RULE };
+                let edge_color = if incident {
+                    color::PARCHMENT
+                } else {
+                    color::RULE
+                };
                 let (p0, p1) = edge_endpoints(from_rect, to_rect, 0.0);
                 paint_directed_edge(&p, p0, p1, edge_color, scale);
             }
@@ -813,9 +923,11 @@ impl AgentsPanel {
             if !seen_coord.insert((&msg.from, &msg.to)) {
                 continue;
             }
-            if let (Some(&from_rect), Some(&to_rect)) = (layout.by_id.get(&msg.from), layout.by_id.get(&msg.to)) {
-                let parallel =
-                    spawn_pairs.contains(&(&msg.from, &msg.to)) || spawn_pairs.contains(&(&msg.to, &msg.from));
+            if let (Some(&from_rect), Some(&to_rect)) =
+                (layout.by_id.get(&msg.from), layout.by_id.get(&msg.to))
+            {
+                let parallel = spawn_pairs.contains(&(&msg.from, &msg.to))
+                    || spawn_pairs.contains(&(&msg.to, &msg.from));
                 let offset = if parallel { space::S1 * scale } else { 0.0 };
                 let (p0, p1) = edge_endpoints(from_rect, to_rect, offset);
                 paint_directed_edge(&p, p0, p1, color::INFO, scale);
@@ -827,11 +939,14 @@ impl AgentsPanel {
             let Some(progress) = packet_progress(msg.at, now) else {
                 continue;
             };
-            let (Some(&from_rect), Some(&to_rect)) = (layout.by_id.get(&msg.from), layout.by_id.get(&msg.to)) else {
+            let (Some(&from_rect), Some(&to_rect)) =
+                (layout.by_id.get(&msg.from), layout.by_id.get(&msg.to))
+            else {
                 continue;
             };
             let parallel = matches!(msg.kind, MessageKind::CoordinationFile { .. })
-                && (spawn_pairs.contains(&(&msg.from, &msg.to)) || spawn_pairs.contains(&(&msg.to, &msg.from)));
+                && (spawn_pairs.contains(&(&msg.from, &msg.to))
+                    || spawn_pairs.contains(&(&msg.to, &msg.from)));
             let offset = if parallel { space::S1 * scale } else { 0.0 };
             let (p0, p1) = edge_endpoints(from_rect, to_rect, offset);
             let pos = p0 + (p1 - p0) * progress;
@@ -857,7 +972,14 @@ impl AgentsPanel {
                 Sense::click(),
             );
             let a11y_label = format!("Graph node: {}", agent_row_a11y_label(node));
-            resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, is_selected, a11y_label.clone()));
+            resp.widget_info(|| {
+                egui::WidgetInfo::selected(
+                    egui::Role::Button,
+                    true,
+                    is_selected,
+                    a11y_label.clone(),
+                )
+            });
 
             let fill = if is_selected {
                 color::SELECTED
@@ -866,7 +988,11 @@ impl AgentsPanel {
             } else {
                 color::SURFACE
             };
-            let border = if is_selected { color::BRONZE } else { color::RULE };
+            let border = if is_selected {
+                color::BRONZE
+            } else {
+                color::RULE
+            };
             p.rect_filled(placed.rect, 0.0, fill);
             draw::box_outline(&p, placed.rect, border);
 
@@ -894,10 +1020,17 @@ impl AgentsPanel {
             );
 
             let label_rect = Rect::from_min_max(
-                pos2((top_rect.left() + 12.0).min(top_rect.right()), top_rect.top()),
+                pos2(
+                    (top_rect.left() + 12.0).min(top_rect.right()),
+                    top_rect.top(),
+                ),
                 top_rect.max,
             );
-            let name_ink = if is_selected { color::BRONZE } else { color::PARCHMENT };
+            let name_ink = if is_selected {
+                color::BRONZE
+            } else {
+                color::PARCHMENT
+            };
             theme::paint_job(
                 &p,
                 label_rect,
@@ -941,10 +1074,17 @@ impl AgentsPanel {
             .ceil()
             .max(106.0 * scale);
 
-        let (head, _) = ui.allocate_exact_size(vec2(width, metric::TABLE_HEADER * scale), Sense::hover());
+        let (head, _) =
+            ui.allocate_exact_size(vec2(width, metric::TABLE_HEADER * scale), Sense::hover());
         let cols = MsgColumns::compute(head, kind_w, scale);
         let p = ui.painter();
-        draw::rule_h(p, head.left(), head.right(), head.bottom() - 1.0, color::RULE);
+        draw::rule_h(
+            p,
+            head.left(),
+            head.right(),
+            head.bottom() - 1.0,
+            color::RULE,
+        );
 
         for (label, (left, right), align) in [
             ("Channel", cols.channel, Align::Min),
@@ -953,7 +1093,13 @@ impl AgentsPanel {
             ("When", cols.when, Align::Max),
         ] {
             let cell = Rect::from_min_max(pos2(left, head.top()), pos2(right, head.bottom() - 1.0));
-            theme::paint_job(p, cell, theme::label_job(label, color::SECONDARY), align, true);
+            theme::paint_job(
+                p,
+                cell,
+                theme::label_job(label, color::SECONDARY),
+                align,
+                true,
+            );
         }
 
         let activity = &self.shared.activity;
@@ -983,7 +1129,9 @@ impl AgentsPanel {
                     let row_a11y = format!("Message: {channel} · {}", msg.kind.label());
 
                     let (rect, resp) = ui.allocate_exact_size(vec2(w, row_h), Sense::click());
-                    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, row_a11y.clone()));
+                    resp.widget_info(|| {
+                        egui::WidgetInfo::labeled(egui::Role::Button, true, row_a11y.clone())
+                    });
 
                     let rcols = MsgColumns::compute(rect, kind_w, scale);
                     let p = ui.painter().clone();
@@ -994,7 +1142,13 @@ impl AgentsPanel {
                         p.rect_filled(rect, 0.0, color::SURFACE);
                     }
                     if i + 1 < ordered.len() {
-                        draw::rule_h(&p, rect.left(), rect.right(), rect.bottom() - 1.0, color::RULE_FAINT);
+                        draw::rule_h(
+                            &p,
+                            rect.left(),
+                            rect.right(),
+                            rect.bottom() - 1.0,
+                            color::RULE_FAINT,
+                        );
                     }
 
                     let chan_rect = Rect::from_min_max(
@@ -1009,8 +1163,10 @@ impl AgentsPanel {
                         true,
                     );
 
-                    let kind_rect =
-                        Rect::from_min_max(pos2(rcols.kind.0, rect.top()), pos2(rcols.kind.1, rect.bottom() - 1.0));
+                    let kind_rect = Rect::from_min_max(
+                        pos2(rcols.kind.0, rect.top()),
+                        pos2(rcols.kind.1, rect.bottom() - 1.0),
+                    );
                     let kind_painter = p.with_clip_rect(kind_rect.intersect(ui.clip_rect()));
                     paint_status_chip(
                         &kind_painter,
@@ -1033,8 +1189,10 @@ impl AgentsPanel {
                         true,
                     );
 
-                    let when_rect =
-                        Rect::from_min_max(pos2(rcols.when.0, rect.top()), pos2(rcols.when.1, rect.bottom() - 1.0));
+                    let when_rect = Rect::from_min_max(
+                        pos2(rcols.when.0, rect.top()),
+                        pos2(rcols.when.1, rect.bottom() - 1.0),
+                    );
                     let when_text = agents::limits::ago((now - msg.at).max(0.0));
                     theme::paint_job(
                         &p,
@@ -1050,7 +1208,9 @@ impl AgentsPanel {
                             format!("{channel}\n{}\n{}", paths::tilde(path), msg.text)
                         }
                     };
-                    let resp = resp.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(tooltip);
+                    let resp = resp
+                        .on_hover_cursor(CursorIcon::PointingHand)
+                        .on_hover_text(tooltip);
                     if resp.clicked() {
                         let target = if selected_id == Some(&msg.to) {
                             msg.from.clone()
@@ -1106,7 +1266,8 @@ impl AgentsPanel {
         let header_h = (ICON + space::S2) * scale;
         let field_h = metric::ROW * scale;
         let field_count = if node.tokens.is_some() { 4 } else { 3 };
-        let block_h = (pad + header_h + space::S2 * scale + field_count as f32 * field_h + pad).ceil();
+        let block_h =
+            (pad + header_h + space::S2 * scale + field_count as f32 * field_h + pad).ceil();
 
         let (block_rect, _) = ui.allocate_exact_size(vec2(width, block_h), Sense::hover());
         let p = ui.painter().clone();
@@ -1130,9 +1291,18 @@ impl AgentsPanel {
             pos2(header_rect.left() + tile_size * 0.5, header_rect.center().y),
             Vec2::splat(tile_size),
         );
-        self.paint_tile(ui, tile_rect, self.provider_icon(node.kind.provider()), &node.label);
+        self.paint_tile(
+            ui,
+            tile_rect,
+            self.provider_icon(node.kind.provider()),
+            &node.label,
+        );
 
-        let link_label = if node.link.is_linked() { "Linked" } else { "Unlinked" };
+        let link_label = if node.link.is_linked() {
+            "Linked"
+        } else {
+            "Unlinked"
+        };
         let link_tone = if node.link.is_linked() {
             StatusTone::Ok
         } else {
@@ -1147,7 +1317,8 @@ impl AgentsPanel {
         let link_left = (header_rect.right() - link_w).max(tile_rect.right() + chip_gap);
         let state_left = (link_left - chip_gap - state_w).max(tile_rect.right() + chip_gap);
 
-        let link_chip_rect = paint_status_chip(&p, link_left, header_rect.center().y, link_label, link_tone);
+        let link_chip_rect =
+            paint_status_chip(&p, link_left, header_rect.center().y, link_label, link_tone);
         ui.interact(
             link_chip_rect,
             ui.scope_id().with(("feed_link_chip", &node.id.0)),
@@ -1155,7 +1326,13 @@ impl AgentsPanel {
         )
         .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, link_label));
 
-        let state_chip_rect = paint_status_chip(&p, state_left, header_rect.center().y, state_label, state_tone);
+        let state_chip_rect = paint_status_chip(
+            &p,
+            state_left,
+            header_rect.center().y,
+            state_label,
+            state_tone,
+        );
         ui.interact(
             state_chip_rect,
             ui.scope_id().with(("feed_state_chip", &node.id.0)),
@@ -1194,8 +1371,16 @@ impl AgentsPanel {
 
         // Compact monospace metadata rows.
         let model_val = node.model.as_deref().unwrap_or("—").to_owned();
-        let folder_val = node.cwd.as_deref().map(paths::tilde).unwrap_or_else(|| "—".to_owned());
-        let session_val = node.link.path().map(paths::tilde).unwrap_or_else(|| "—".to_owned());
+        let folder_val = node
+            .cwd
+            .as_deref()
+            .map(paths::tilde)
+            .unwrap_or_else(|| "—".to_owned());
+        let session_val = node
+            .link
+            .path()
+            .map(paths::tilde)
+            .unwrap_or_else(|| "—".to_owned());
 
         let mut rows = vec![
             (
@@ -1241,10 +1426,19 @@ impl AgentsPanel {
             let row_rect = Rect::from_min_max(pos2(inner_left, y), pos2(inner_right, y + field_h));
             let label_rect = Rect::from_min_size(row_rect.min, vec2(label_w, field_h));
             let val_rect = Rect::from_min_max(
-                pos2((row_rect.left() + label_w + space::S2 * scale).min(inner_right), y),
+                pos2(
+                    (row_rect.left() + label_w + space::S2 * scale).min(inner_right),
+                    y,
+                ),
                 row_rect.max,
             );
-            theme::paint_job(&p, label_rect, theme::label_job(label, color::FAINT), Align::Min, true);
+            theme::paint_job(
+                &p,
+                label_rect,
+                theme::label_job(label, color::FAINT),
+                Align::Min,
+                true,
+            );
             let painted_w = theme::paint_job(
                 &p,
                 val_rect,
@@ -1305,16 +1499,24 @@ impl AgentsPanel {
                                 let w = ui.available_width().max(1.0);
                                 for (i, path) in watched.iter().enumerate() {
                                     let display = paths::tilde(path);
-                                    let (rect, _) = ui.allocate_exact_size(vec2(w, row_h), Sense::hover());
+                                    let (rect, _) =
+                                        ui.allocate_exact_size(vec2(w, row_h), Sense::hover());
                                     let p = ui.painter().clone();
-                                    draw::rule_h(&p, rect.left(), rect.right(), rect.bottom() - 1.0, color::RULE_FAINT);
+                                    draw::rule_h(
+                                        &p,
+                                        rect.left(),
+                                        rect.right(),
+                                        rect.bottom() - 1.0,
+                                        color::RULE_FAINT,
+                                    );
 
                                     let btn_w = 72.0;
                                     let pad_x = metric::PAD;
                                     let path_rect = Rect::from_min_max(
                                         pos2(rect.left() + pad_x, rect.top()),
                                         pos2(
-                                            (rect.right() - pad_x - btn_w - space::S2).max(rect.left() + pad_x + 1.0),
+                                            (rect.right() - pad_x - btn_w - space::S2)
+                                                .max(rect.left() + pad_x + 1.0),
                                             rect.bottom() - 1.0,
                                         ),
                                     );
@@ -1324,12 +1526,20 @@ impl AgentsPanel {
                                         Sense::hover(),
                                     );
                                     path_resp.widget_info(|| {
-                                        egui::WidgetInfo::labeled(egui::Role::Label, true, display.clone())
+                                        egui::WidgetInfo::labeled(
+                                            egui::Role::Label,
+                                            true,
+                                            display.clone(),
+                                        )
                                     });
                                     theme::paint_job(
                                         &p,
                                         path_rect,
-                                        theme::mono_job(&display, font_size::MONO_SMALL, color::PARCHMENT),
+                                        theme::mono_job(
+                                            &display,
+                                            font_size::MONO_SMALL,
+                                            color::PARCHMENT,
+                                        ),
                                         Align::Min,
                                         true,
                                     );
@@ -1345,7 +1555,9 @@ impl AgentsPanel {
                                             .max_rect(btn_rect)
                                             .layout(Layout::right_to_left(Align::Center)),
                                     );
-                                    if widgets::action_button(&mut btn_ui, "Remove", true, btn_w).clicked() {
+                                    if widgets::action_button(&mut btn_ui, "Remove", true, btn_w)
+                                        .clicked()
+                                    {
                                         clicks.push(Click::RemoveWatchedFile(path.clone()));
                                     }
                                 }
@@ -1373,7 +1585,10 @@ impl AgentsPanel {
                 ui.horizontal(|ui| {
                     let can_add = !self.watched_file_input.trim().is_empty();
                     let add = primary_button(ui, "Add File", None, can_add);
-                    if add.clicked() || (resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) && can_add)
+                    if add.clicked()
+                        || (resp.lost_focus()
+                            && ui.input(|i| i.key_pressed(egui::Key::Enter))
+                            && can_add)
                     {
                         clicks.push(Click::AddWatchedFile);
                     }
@@ -1418,7 +1633,12 @@ fn paint_graph_legend(ui: &Ui, p: &egui::Painter, rect: Rect, scale: f32) {
         let w2 = theme::paint_job(
             &clipped,
             r2,
-            theme::sans_job("Watched File Edge", font_size::CHIP, color::SECONDARY, false),
+            theme::sans_job(
+                "Watched File Edge",
+                font_size::CHIP,
+                color::SECONDARY,
+                false,
+            ),
             Align::Min,
             true,
         );
@@ -1427,7 +1647,13 @@ fn paint_graph_legend(ui: &Ui, p: &egui::Painter, rect: Rect, scale: f32) {
 
     // 3. Packet
     if x + 10.0 < rect.right() {
-        draw::diamond(&clipped, pos2(x + 4.0, cy), 4.0, StatusTone::Ok.color(), true);
+        draw::diamond(
+            &clipped,
+            pos2(x + 4.0, cy),
+            4.0,
+            StatusTone::Ok.color(),
+            true,
+        );
         x += 9.0 + gap_inner;
         let r3 = Rect::from_min_max(pos2(x, rect.top()), pos2(rect.right(), rect.bottom() - 1.0));
         theme::paint_job(
@@ -1440,7 +1666,14 @@ fn paint_graph_legend(ui: &Ui, p: &egui::Painter, rect: Rect, scale: f32) {
     }
 }
 
-fn paint_feed_item(ui: &mut Ui, width: f32, started_at: f64, item: &FeedItem, last: bool, scale: f32) {
+fn paint_feed_item(
+    ui: &mut Ui,
+    width: f32,
+    started_at: f64,
+    item: &FeedItem,
+    last: bool,
+    scale: f32,
+) {
     let pad_x = PAD * scale;
     let pad_y = space::S2 * scale;
     let head_h = metric::ROW * scale;
@@ -1450,9 +1683,16 @@ fn paint_feed_item(ui: &mut Ui, width: f32, started_at: f64, item: &FeedItem, la
     let (body_font, body_color) = match item.kind {
         FeedKind::ToolCall | FeedKind::ToolResult => (
             FontId::new(font_size::MONO_SMALL, theme::mono_family()),
-            if item.is_error { color::ERROR } else { color::SECONDARY },
+            if item.is_error {
+                color::ERROR
+            } else {
+                color::SECONDARY
+            },
         ),
-        FeedKind::Prompt | FeedKind::Reply => (FontId::new(font_size::BODY, theme::ui_family()), color::PARCHMENT),
+        FeedKind::Prompt | FeedKind::Reply => (
+            FontId::new(font_size::BODY, theme::ui_family()),
+            color::PARCHMENT,
+        ),
     };
 
     let mut body_job = egui::text::LayoutJob::default();
@@ -1512,7 +1752,10 @@ fn paint_feed_item(ui: &mut Ui, width: f32, started_at: f64, item: &FeedItem, la
         let tool_left = chip_rect.right() + space::S2 * scale;
         let tool_right = (head_rect.right() - elapsed_w - space::S2 * scale).max(tool_left + 1.0);
         if tool_right > tool_left + 4.0 {
-            let tool_rect = Rect::from_min_max(pos2(tool_left, head_rect.top()), pos2(tool_right, head_rect.bottom()));
+            let tool_rect = Rect::from_min_max(
+                pos2(tool_left, head_rect.top()),
+                pos2(tool_right, head_rect.bottom()),
+            );
             theme::paint_job(
                 p,
                 tool_rect,
@@ -1531,14 +1774,22 @@ fn paint_feed_item(ui: &mut Ui, width: f32, started_at: f64, item: &FeedItem, la
     }
 
     if !last {
-        draw::rule_h(p, rect.left(), rect.right(), rect.bottom() - 1.0, color::RULE_FAINT);
+        draw::rule_h(
+            p,
+            rect.left(),
+            rect.right(),
+            rect.bottom() - 1.0,
+            color::RULE_FAINT,
+        );
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use astrolabe_engines::agents::{AgentKind, AgentRunState, DEMO_NOW_SECS, LinkState, demo::demo_activity_at};
+    use astrolabe_engines::agents::{
+        AgentKind, AgentRunState, DEMO_NOW_SECS, LinkState, demo::demo_activity_at,
+    };
     use astrolabe_kit::ShellSpec;
     use egui::accesskit::Role;
     use egui::{Key as K, Modifiers};
@@ -1559,7 +1810,10 @@ mod tests {
             .map(|i| eval_cubic_bezier(PACKET_EASING, i as f32 / 20.0))
             .collect();
         for pair in samples.windows(2) {
-            assert!(pair[1] >= pair[0], "easing curve must be monotonic: {samples:?}");
+            assert!(
+                pair[1] >= pair[0],
+                "easing curve must be monotonic: {samples:?}"
+            );
         }
         let mid = eval_cubic_bezier(PACKET_EASING, 0.5);
         assert!(
@@ -1589,9 +1843,21 @@ mod tests {
             assert_eq!(tree.height(), shell.workspace.height());
             assert_eq!(flow.height(), shell.workspace.height());
             assert_eq!(feed.height(), shell.workspace.height());
-            assert!(tree.width() >= 320.0, "{w}x{h}: tree width {}", tree.width());
-            assert!(flow.width() >= 300.0, "{w}x{h}: flow width {}", flow.width());
-            assert!(feed.width() >= 320.0, "{w}x{h}: feed width {}", feed.width());
+            assert!(
+                tree.width() >= 320.0,
+                "{w}x{h}: tree width {}",
+                tree.width()
+            );
+            assert!(
+                flow.width() >= 300.0,
+                "{w}x{h}: flow width {}",
+                flow.width()
+            );
+            assert!(
+                feed.width() >= 320.0,
+                "{w}x{h}: feed width {}",
+                feed.width()
+            );
         }
     }
 
@@ -1666,7 +1932,11 @@ mod tests {
             let rows = snap.tree_rows();
             for &canvas in &canvases {
                 let layout = compute_graph_layout(canvas, snap, &rows, 1.0);
-                assert_eq!(layout.nodes.len(), snap.agents.len(), "{name}: node count mismatch");
+                assert_eq!(
+                    layout.nodes.len(),
+                    snap.agents.len(),
+                    "{name}: node count mismatch"
+                );
                 for (i, a) in layout.nodes.iter().enumerate() {
                     assert!(
                         canvas.contains_rect(a.rect),
@@ -1745,7 +2015,10 @@ mod tests {
             let mut prev_bottom = tree_head.max.y;
             for label in tree_labels {
                 let r = h.get_by_label(label).rect();
-                assert!(r.min.y >= prev_bottom - 1.0, "{w}x{h_px}: tree row overlap on {label}");
+                assert!(
+                    r.min.y >= prev_bottom - 1.0,
+                    "{w}x{h_px}: tree row overlap on {label}"
+                );
                 assert!(
                     r.min.x >= tree_head.min.x - 1.0 && r.max.x <= tree_head.max.x + 1.0,
                     "{w}x{h_px}: {label} escapes tree pane"
@@ -1764,14 +2037,20 @@ mod tests {
                     "{w}x{h_px}: graph node {i} escapes flow pane"
                 );
                 for (j, other) in graph_rects.iter().enumerate().skip(i + 1) {
-                    assert!(!r.intersects(*other), "{w}x{h_px}: graph node {i} overlaps {j}");
+                    assert!(
+                        !r.intersects(*other),
+                        "{w}x{h_px}: graph node {i} overlaps {j}"
+                    );
                 }
             }
 
             // ArrowDown steps through tree_rows; ArrowUp steps back.
             h.key_press(K::ArrowDown);
             h.run_steps(2);
-            assert_eq!(h.state().agents.selected_agent, Some(AgentId::new("sub:ses-4100:a7f2")));
+            assert_eq!(
+                h.state().agents.selected_agent,
+                Some(AgentId::new("sub:ses-4100:a7f2"))
+            );
 
             h.key_press(K::ArrowUp);
             h.run_steps(2);
@@ -1789,7 +2068,8 @@ mod tests {
             );
 
             // Clicking a message row selects its receiver (Root 1 for Gemini -> Claude).
-            h.get_by_label("Message: Gemini → Claude · Watched File").click();
+            h.get_by_label("Message: Gemini → Claude · Watched File")
+                .click();
             h.run_steps(2);
             assert_eq!(
                 h.state().agents.selected_agent,
@@ -1811,7 +2091,8 @@ mod tests {
             assert!(h.state().agents.watched_files_open);
             h.get_by_label("/demo/workspaces/sextant-core/scratch/STATUS.md");
 
-            h.state_mut().agents.watched_file_input = "/demo/workspaces/sextant-core/scratch/BOARD.md".into();
+            h.state_mut().agents.watched_file_input =
+                "/demo/workspaces/sextant-core/scratch/BOARD.md".into();
             h.run_steps(1);
             h.get_by_role_and_label(Role::Button, "Add File").click();
             h.run_steps(2);

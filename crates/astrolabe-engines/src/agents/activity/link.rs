@@ -88,7 +88,8 @@ mod macos {
     fn decode_vnode_path(vip: &libc::vnode_info_path) -> Option<PathBuf> {
         let max_len = size_of_val(&vip.vip_path).min(libc::PROC_PIDPATHINFO_MAXSIZE as usize);
         // SAFETY: `vip.vip_path` is a contiguous `[c_char; MAXPATHLEN]` byte array inside `vnode_info_path`.
-        let bytes = unsafe { std::slice::from_raw_parts(vip.vip_path.as_ptr().cast::<u8>(), max_len) };
+        let bytes =
+            unsafe { std::slice::from_raw_parts(vip.vip_path.as_ptr().cast::<u8>(), max_len) };
         let nul = bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len());
         if nul == 0 {
             return None;
@@ -122,13 +123,20 @@ mod macos {
         };
 
         // SAFETY: NULL buffer queries the required byte size for `PROC_PIDLISTFDS`.
-        let needed = unsafe { libc::proc_pidinfo(pid_i32, libc::PROC_PIDLISTFDS, 0, std::ptr::null_mut(), 0) };
+        let needed = unsafe {
+            libc::proc_pidinfo(pid_i32, libc::PROC_PIDLISTFDS, 0, std::ptr::null_mut(), 0)
+        };
         if needed <= 0 {
-            return ProcOpenFiles { cwd, files: Vec::new() };
+            return ProcOpenFiles {
+                cwd,
+                files: Vec::new(),
+            };
         }
 
         let fd_size = size_of::<libc::proc_fdinfo>();
-        let cap = (needed as usize / fd_size).saturating_add(1).saturating_mul(2);
+        let cap = (needed as usize / fd_size)
+            .saturating_add(1)
+            .saturating_mul(2);
         // SAFETY: `proc_fdinfo` is a plain C struct; zeroed storage is valid.
         let mut fds: Vec<libc::proc_fdinfo> = vec![unsafe { zeroed() }; cap];
         // SAFETY: buffer pointer and byte size match `fds`.
@@ -142,7 +150,10 @@ mod macos {
             )
         };
         if got_bytes <= 0 {
-            return ProcOpenFiles { cwd, files: Vec::new() };
+            return ProcOpenFiles {
+                cwd,
+                files: Vec::new(),
+            };
         }
 
         let count = (got_bytes as usize) / fd_size;
@@ -261,7 +272,8 @@ pub fn link_agy(open: &ProcOpenFiles, home: &Path) -> LinkState {
 
         let canon = canonical_or_raw(&file.path);
         if seen_canon.insert(canon) {
-            let init_cid = read_first_line(&file.path).and_then(|line| parse_agy_init_conversation_id(&line));
+            let init_cid =
+                read_first_line(&file.path).and_then(|line| parse_agy_init_conversation_id(&line));
             candidates.push((file.path.clone(), init_cid));
         }
     }
@@ -271,7 +283,9 @@ pub fn link_agy(open: &ProcOpenFiles, home: &Path) -> LinkState {
             .iter()
             .filter_map(|(path, init_cid)| {
                 let cid = init_cid.as_ref()?;
-                open_conv_ids.contains(cid).then(|| (path.clone(), cid.clone()))
+                open_conv_ids
+                    .contains(cid)
+                    .then(|| (path.clone(), cid.clone()))
             })
             .collect();
         if matched.len() == 1 {
@@ -420,7 +434,9 @@ pub fn link_claude(pid: u32, started_at: f64, open: &ProcOpenFiles, home: &Path)
     }
 
     if started_at > 0.0
-        && let Some(session_started_at) = value.get("startedAt").and_then(parse_claude_session_started_at)
+        && let Some(session_started_at) = value
+            .get("startedAt")
+            .and_then(parse_claude_session_started_at)
         && (session_started_at - started_at).abs() > crate::agents::MIN_GAP.as_secs_f64()
     {
         return LinkState::Unlinked;
@@ -436,8 +452,14 @@ pub fn link_claude(pid: u32, started_at: f64, open: &ProcOpenFiles, home: &Path)
     };
 
     let filename = format!("{session_id}.jsonl");
-    if let Some(cwd) = value.get("cwd").and_then(Value::as_str).filter(|s| !s.is_empty()) {
-        let direct = projects_dir.join(encode_claude_project_dir(cwd)).join(&filename);
+    if let Some(cwd) = value
+        .get("cwd")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+    {
+        let direct = projects_dir
+            .join(encode_claude_project_dir(cwd))
+            .join(&filename);
         if direct.is_file() {
             return LinkState::Linked {
                 path: direct,
@@ -447,7 +469,9 @@ pub fn link_claude(pid: u32, started_at: f64, open: &ProcOpenFiles, home: &Path)
         if let Ok(canon_cwd) = Path::new(cwd).canonicalize()
             && let Some(canon_str) = canon_cwd.to_str()
         {
-            let encoded_canon = projects_dir.join(encode_claude_project_dir(canon_str)).join(&filename);
+            let encoded_canon = projects_dir
+                .join(encode_claude_project_dir(canon_str))
+                .join(&filename);
             if encoded_canon.is_file() {
                 return LinkState::Linked {
                     path: encoded_canon,
@@ -483,7 +507,12 @@ pub fn link_claude(pid: u32, started_at: f64, open: &ProcOpenFiles, home: &Path)
     LinkState::Unlinked
 }
 
-fn find_claude_task_outputs(dir: &Path, filename: &str, seen: &mut HashSet<PathBuf>, out: &mut Vec<PathBuf>) {
+fn find_claude_task_outputs(
+    dir: &Path,
+    filename: &str,
+    seen: &mut HashSet<PathBuf>,
+    out: &mut Vec<PathBuf>,
+) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
@@ -516,7 +545,11 @@ pub fn link_claude_subagent(
     home: &Path,
     tmp_roots: &[PathBuf],
 ) -> LinkState {
-    if agent_id.is_empty() || agent_id.contains('/') || agent_id.contains('\\') || agent_id.contains("..") {
+    if agent_id.is_empty()
+        || agent_id.contains('/')
+        || agent_id.contains('\\')
+        || agent_id.contains("..")
+    {
         return LinkState::Unlinked;
     }
 
@@ -531,9 +564,13 @@ pub fn link_claude_subagent(
 
     let subagent_file = format!("agent-{agent_id}.jsonl");
     if let Some(parent_path) = parent_session_path
-        && let (Some(parent_dir), Some(session_stem)) = (parent_path.parent(), parent_path.file_stem())
+        && let (Some(parent_dir), Some(session_stem)) =
+            (parent_path.parent(), parent_path.file_stem())
     {
-        let sibling = parent_dir.join(session_stem).join("subagents").join(&subagent_file);
+        let sibling = parent_dir
+            .join(session_stem)
+            .join("subagents")
+            .join(&subagent_file);
         if sibling.exists() {
             return LinkState::Linked {
                 path: sibling,
@@ -642,7 +679,10 @@ fn extract_codex_session_id(meta: &Value) -> Option<String> {
 fn read_codex_rollout_meta(path: &Path) -> Option<CodexRolloutMeta> {
     let meta = read_codex_session_meta_value(path)?;
     let payload = meta.get("payload")?;
-    let cwd_str = payload.get("cwd").and_then(Value::as_str).filter(|s| !s.is_empty())?;
+    let cwd_str = payload
+        .get("cwd")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())?;
     let epoch = payload
         .get("timestamp")
         .and_then(Value::as_str)
@@ -686,12 +726,15 @@ pub fn link_codex(
     sessions_dir: &Path,
     claimed: &HashSet<PathBuf>,
 ) -> BTreeMap<AgentId, LinkState> {
-    let mut results: BTreeMap<AgentId, LinkState> =
-        candidates.iter().map(|c| (c.id.clone(), LinkState::Unlinked)).collect();
+    let mut results: BTreeMap<AgentId, LinkState> = candidates
+        .iter()
+        .map(|c| (c.id.clone(), LinkState::Unlinked))
+        .collect();
     let mut claimed_canon: HashSet<PathBuf> = claimed.iter().map(|p| canonical_or_raw(p)).collect();
 
     // Step 1: direct open rollout file descriptors under `sessions_dir`.
-    let mut open_rollouts_per_cand: Vec<Vec<(PathBuf, PathBuf)>> = Vec::with_capacity(candidates.len());
+    let mut open_rollouts_per_cand: Vec<Vec<(PathBuf, PathBuf)>> =
+        Vec::with_capacity(candidates.len());
     let mut rollout_holder_count: HashMap<PathBuf, usize> = HashMap::new();
 
     for cand in candidates {
@@ -714,8 +757,11 @@ pub fn link_codex(
         let mine = &open_rollouts_per_cand[idx];
         if mine.len() == 1 {
             let (path, canon) = &mine[0];
-            if rollout_holder_count.get(canon).copied().unwrap_or(0) == 1 && claimed_canon.insert(canon.clone()) {
-                let session_id = read_codex_session_meta_value(path).and_then(|v| extract_codex_session_id(&v));
+            if rollout_holder_count.get(canon).copied().unwrap_or(0) == 1
+                && claimed_canon.insert(canon.clone())
+            {
+                let session_id =
+                    read_codex_session_meta_value(path).and_then(|v| extract_codex_session_id(&v));
                 results.insert(
                     cand.id.clone(),
                     LinkState::Linked {
@@ -828,7 +874,11 @@ mod tests {
             "{\"event\":\"init\",\"conversation_id\":\"conv-alpha\"}\n{\"event\":\"result\"}\n",
         )
         .unwrap();
-        std::fs::write(&other_log, "{\"event\":\"init\",\"conversation_id\":\"conv-other\"}\n").unwrap();
+        std::fs::write(
+            &other_log,
+            "{\"event\":\"init\",\"conversation_id\":\"conv-other\"}\n",
+        )
+        .unwrap();
 
         // Case 1: duplicated 5w/6w stdout + 1w internal cli-*.log + presence/<id>.lock -> Linked.
         let open_dup = ProcOpenFiles {
@@ -913,7 +963,10 @@ mod tests {
         std::fs::create_dir_all(&project_cwd).unwrap();
 
         let encoded = encode_claude_project_dir(&project_cwd.display().to_string());
-        let transcript = home.join(".claude/projects").join(&encoded).join("sess-77.jsonl");
+        let transcript = home
+            .join(".claude/projects")
+            .join(&encoded)
+            .join("sess-77.jsonl");
         std::fs::create_dir_all(transcript.parent().unwrap()).unwrap();
         std::fs::write(&transcript, "{\"type\":\"user\"}\n").unwrap();
 
@@ -979,10 +1032,12 @@ mod tests {
         let tmp_root = tmp.path().join("tmp");
 
         let parent_session = home.join(".claude/projects/-Users-demo-repo/parent-1.jsonl");
-        let subagent_jsonl = home.join(".claude/projects/-Users-demo-repo/parent-1/subagents/agent-sub1.jsonl");
+        let subagent_jsonl =
+            home.join(".claude/projects/-Users-demo-repo/parent-1/subagents/agent-sub1.jsonl");
         let tasks_dir = tmp_root.join("claude-501/-Users-demo-repo/parent-1/tasks");
         let task_output = tasks_dir.join("sub2.output");
-        let task_target = home.join(".claude/projects/-Users-demo-repo/parent-1/subagents/agent-sub2.jsonl");
+        let task_target =
+            home.join(".claude/projects/-Users-demo-repo/parent-1/subagents/agent-sub2.jsonl");
 
         std::fs::create_dir_all(subagent_jsonl.parent().unwrap()).unwrap();
         std::fs::create_dir_all(&tasks_dir).unwrap();
@@ -1217,12 +1272,19 @@ mod tests {
         std::fs::write(&rw_path, "init\n").unwrap();
         std::fs::write(&ro_path, "read\n").unwrap();
 
-        let _rw_handle = OpenOptions::new().read(true).write(true).open(&rw_path).unwrap();
+        let _rw_handle = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&rw_path)
+            .unwrap();
         let _ro_handle = OpenOptions::new().read(true).open(&ro_path).unwrap();
 
         let open = inspect_open_files(std::process::id());
         let expected_cwd = canonical_or_raw(&std::env::current_dir().unwrap());
-        assert_eq!(open.cwd.as_deref().map(canonical_or_raw), Some(expected_cwd));
+        assert_eq!(
+            open.cwd.as_deref().map(canonical_or_raw),
+            Some(expected_cwd)
+        );
 
         let rw_canon = canonical_or_raw(&rw_path);
         let ro_canon = canonical_or_raw(&ro_path);
@@ -1279,13 +1341,16 @@ mod tests {
                         started_at: obs.started_at,
                         open,
                     };
-                    let _ = link_codex(&[candidate], &home.join(".codex/sessions"), &HashSet::new());
+                    let _ =
+                        link_codex(&[candidate], &home.join(".codex/sessions"), &HashSet::new());
                 }
             }
         }
 
         if matched_agents == 0 {
-            eprintln!("live_smoke_process_and_open_files: skipped (no local coding agents running)");
+            eprintln!(
+                "live_smoke_process_and_open_files: skipped (no local coding agents running)"
+            );
         }
     }
 }

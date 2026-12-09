@@ -53,7 +53,11 @@ pub fn load_watched_files(settings_path: &Path, home: &Path) -> Vec<PathBuf> {
 
 /// Atomically persists `paths` into `settings_path` as `watched_files = [...]`,
 /// encoding paths under `home` with `~`.
-pub fn save_watched_files(settings_path: &Path, home: &Path, paths_to_save: &[PathBuf]) -> Result<(), String> {
+pub fn save_watched_files(
+    settings_path: &Path,
+    home: &Path,
+    paths_to_save: &[PathBuf],
+) -> Result<(), String> {
     let mut encoded = Vec::new();
     for p in paths_to_save {
         let t = tilde_with(p, home);
@@ -153,7 +157,10 @@ impl CoordinationTracker {
 
     /// Configured watched file paths in order.
     pub fn watched_files(&self) -> Vec<PathBuf> {
-        self.entries.iter().map(|e| e.display_path.clone()).collect()
+        self.entries
+            .iter()
+            .map(|e| e.display_path.clone())
+            .collect()
     }
 
     /// Replaces the set of watched coordination files, preserving state for paths
@@ -171,10 +178,11 @@ impl CoordinationTracker {
             if !seen_keys.insert(key.clone()) {
                 continue;
             }
-            if let Some(pos) = old_entries
-                .iter()
-                .position(|e| e.match_key == key || e.display_path == file || normalize_path(&e.display_path) == key)
-            {
+            if let Some(pos) = old_entries.iter().position(|e| {
+                e.match_key == key
+                    || e.display_path == file
+                    || normalize_path(&e.display_path) == key
+            }) {
                 let mut existing = old_entries.remove(pos);
                 existing.display_path = file;
                 existing.match_key = key;
@@ -222,7 +230,14 @@ impl CoordinationTracker {
                 entry.last_writer = Some((agent_id.clone(), at));
                 let pending = std::mem::take(&mut entry.pending_unattributed);
                 for (text, pending_at) in pending {
-                    record_history_and_deliver(entry, agent_id, text, pending_at.max(at), next_msg_id, &mut emitted);
+                    record_history_and_deliver(
+                        entry,
+                        agent_id,
+                        text,
+                        pending_at.max(at),
+                        next_msg_id,
+                        &mut emitted,
+                    );
                 }
             }
             FileAccess::Read => {
@@ -274,7 +289,10 @@ impl CoordinationTracker {
                 continue;
             };
             let canonical_target = self.entries[idx].display_path.clone();
-            if seen.iter().any(|(p, a)| p == &canonical_target && *a == access) {
+            if seen
+                .iter()
+                .any(|(p, a)| p == &canonical_target && *a == access)
+            {
                 continue;
             }
             seen.push((canonical_target.clone(), access));
@@ -318,7 +336,14 @@ impl CoordinationTracker {
             if let Some(writer) = writer {
                 let pending = std::mem::take(&mut entry.pending_unattributed);
                 for (pending_text, pending_at) in pending {
-                    record_history_and_deliver(entry, &writer, pending_text, pending_at, next_msg_id, &mut emitted);
+                    record_history_and_deliver(
+                        entry,
+                        &writer,
+                        pending_text,
+                        pending_at,
+                        next_msg_id,
+                        &mut emitted,
+                    );
                 }
                 record_history_and_deliver(entry, &writer, text, now, next_msg_id, &mut emitted);
             } else {
@@ -384,7 +409,9 @@ fn record_history_and_deliver(
 }
 
 fn expand_candidate_path(candidate: &Path, cwd: Option<&Path>) -> PathBuf {
-    let maybe_tilde = candidate.to_str().map(|s| paths::expand_tilde(s, &paths::home()));
+    let maybe_tilde = candidate
+        .to_str()
+        .map(|s| paths::expand_tilde(s, &paths::home()));
     let path = maybe_tilde.as_deref().unwrap_or(candidate);
     if path.is_absolute() {
         path.to_path_buf()
@@ -606,7 +633,9 @@ fn extract_shell_touches(command: &str, out: &mut Vec<(String, FileAccess)>) {
             }
         }
         let cmd_words = &words[start..];
-        let Some(&raw_cmd) = cmd_words.first() else { continue };
+        let Some(&raw_cmd) = cmd_words.first() else {
+            continue;
+        };
         let cmd = Path::new(raw_cmd)
             .file_name()
             .and_then(|s| s.to_str())
@@ -629,7 +658,11 @@ fn extract_shell_touches(command: &str, out: &mut Vec<(String, FileAccess)>) {
                 }
             }
             "cp" | "mv" => {
-                let paths: Vec<&str> = args.iter().copied().filter(|a| !a.starts_with('-')).collect();
+                let paths: Vec<&str> = args
+                    .iter()
+                    .copied()
+                    .filter(|a| !a.starts_with('-'))
+                    .collect();
                 if paths.len() >= 2 {
                     for &src in &paths[..paths.len() - 1] {
                         out.push((src.to_owned(), FileAccess::Read));
@@ -638,15 +671,22 @@ fn extract_shell_touches(command: &str, out: &mut Vec<(String, FileAccess)>) {
                 }
             }
             "sed" => {
-                let in_place = args.iter().any(|a| a.starts_with("-i") || *a == "--in-place");
-                let access = if in_place { FileAccess::Write } else { FileAccess::Read };
+                let in_place = args
+                    .iter()
+                    .any(|a| a.starts_with("-i") || *a == "--in-place");
+                let access = if in_place {
+                    FileAccess::Write
+                } else {
+                    FileAccess::Read
+                };
                 for &arg in args {
                     if !arg.starts_with('-') {
                         out.push((arg.to_owned(), access));
                     }
                 }
             }
-            "cat" | "head" | "tail" | "less" | "more" | "wc" | "nl" | "bat" | "grep" | "rg" | "awk" => {
+            "cat" | "head" | "tail" | "less" | "more" | "wc" | "nl" | "bat" | "grep" | "rg"
+            | "awk" => {
                 for &arg in args {
                     if !arg.starts_with('-') {
                         out.push((arg.to_owned(), FileAccess::Read));
@@ -679,18 +719,21 @@ pub struct FileTailWatcher {
 impl FileTailWatcher {
     /// Starts a `notify` watcher invoking `on_event` on create, modify, or rescan events.
     pub fn new(on_event: impl Fn(FileWatchEvent) + Send + 'static) -> Result<Self, String> {
-        let watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| match res {
-            Err(_) => on_event(FileWatchEvent::Rescan),
-            Ok(event) if event.need_rescan() => on_event(FileWatchEvent::Rescan),
-            Ok(event) => {
-                if matches!(event.kind, EventKind::Create(_) | EventKind::Modify(_) | EventKind::Any)
-                    && !event.paths.is_empty()
-                {
-                    on_event(FileWatchEvent::Changed(event.paths));
+        let watcher =
+            notify::recommended_watcher(move |res: notify::Result<notify::Event>| match res {
+                Err(_) => on_event(FileWatchEvent::Rescan),
+                Ok(event) if event.need_rescan() => on_event(FileWatchEvent::Rescan),
+                Ok(event) => {
+                    if matches!(
+                        event.kind,
+                        EventKind::Create(_) | EventKind::Modify(_) | EventKind::Any
+                    ) && !event.paths.is_empty()
+                    {
+                        on_event(FileWatchEvent::Changed(event.paths));
+                    }
                 }
-            }
-        })
-        .map_err(|e| e.to_string())?;
+            })
+            .map_err(|e| e.to_string())?;
         Ok(Self {
             watcher,
             watched: HashMap::new(),
@@ -722,7 +765,10 @@ impl FileTailWatcher {
     /// creation, appends, and atomic renames all trigger callbacks.
     pub fn watch_file(&mut self, file: &Path) -> Result<(), String> {
         let Some((dir, mode)) = watch_target_for_file(file) else {
-            return Err(format!("{}: no existing parent directory to watch", file.display()));
+            return Err(format!(
+                "{}: no existing parent directory to watch",
+                file.display()
+            ));
         };
         self.watch_dir(&dir, matches!(mode, RecursiveMode::Recursive))
     }
@@ -767,7 +813,12 @@ impl FileTailWatcher {
             .filter(|(_, m)| matches!(m, RecursiveMode::Recursive))
             .map(|(p, _)| p.clone())
             .collect();
-        desired.retain(|path, _| !path.ancestors().skip(1).any(|anc| recursive_roots.contains(anc)));
+        desired.retain(|path, _| {
+            !path
+                .ancestors()
+                .skip(1)
+                .any(|anc| recursive_roots.contains(anc))
+        });
 
         let to_remove: Vec<PathBuf> = self
             .watched
@@ -845,7 +896,9 @@ mod tests {
 
         let raw = std::fs::read_to_string(&settings).unwrap();
         assert!(
-            raw.contains("watched_files = [\"~/workspace/scratch/STATUS.md\", \"/opt/shared/BOARD.md\"]"),
+            raw.contains(
+                "watched_files = [\"~/workspace/scratch/STATUS.md\", \"/opt/shared/BOARD.md\"]"
+            ),
             "{raw}"
         );
 
@@ -897,7 +950,13 @@ mod tests {
         );
         assert!(
             tracker
-                .record_command(&worker_b, Some(dir.path()), "cat STATUS.md", 11.0, &mut next_id)
+                .record_command(
+                    &worker_b,
+                    Some(dir.path()),
+                    "cat STATUS.md",
+                    11.0,
+                    &mut next_id
+                )
                 .is_empty()
         );
 
@@ -923,7 +982,12 @@ mod tests {
         assert_eq!(msgs[0].id, 1);
         assert_eq!(msgs[0].from, worker_a);
         assert_eq!(msgs[0].to, lead);
-        assert_eq!(msgs[0].kind, MessageKind::CoordinationFile { path: board.clone() });
+        assert_eq!(
+            msgs[0].kind,
+            MessageKind::CoordinationFile {
+                path: board.clone()
+            }
+        );
         assert_eq!(msgs[0].text, "worker-a: build green");
         assert_eq!(msgs[1].id, 2);
         assert_eq!(msgs[1].from, worker_a);
@@ -933,7 +997,13 @@ mod tests {
         // Re-reading with no new appends emits no duplicate messages.
         assert!(
             tracker
-                .record_command(&lead, Some(dir.path()), "head -n 20 STATUS.md", 14.0, &mut next_id)
+                .record_command(
+                    &lead,
+                    Some(dir.path()),
+                    "head -n 20 STATUS.md",
+                    14.0,
+                    &mut next_id
+                )
                 .is_empty()
         );
     }
@@ -988,7 +1058,12 @@ mod tests {
         assert_eq!(msgs[0].id, 10);
         assert_eq!(msgs[0].from, worker);
         assert_eq!(msgs[0].to, lead);
-        assert_eq!(msgs[0].kind, MessageKind::CoordinationFile { path: report.clone() });
+        assert_eq!(
+            msgs[0].kind,
+            MessageKind::CoordinationFile {
+                path: report.clone()
+            }
+        );
         assert_eq!(msgs[0].text, "# Worker Report\nAll tests passed.");
 
         // Second read by lead does not duplicate the already-delivered message.
@@ -1023,7 +1098,13 @@ mod tests {
         tracker.set_watched_files(vec![board.clone()], false);
         assert!(
             tracker
-                .record_command(&lead, Some(dir.path()), "tail -f BOARD.md", 1.0, &mut next_id)
+                .record_command(
+                    &lead,
+                    Some(dir.path()),
+                    "tail -f BOARD.md",
+                    1.0,
+                    &mut next_id
+                )
                 .is_empty()
         );
 
@@ -1062,7 +1143,13 @@ mod tests {
         tracker.set_watched_files(vec![board.clone()], false);
         assert!(
             tracker
-                .record_command(&lead, Some(dir.path()), "wc -l < BOARD.md", 1.0, &mut next_id)
+                .record_command(
+                    &lead,
+                    Some(dir.path()),
+                    "wc -l < BOARD.md",
+                    1.0,
+                    &mut next_id
+                )
                 .is_empty()
         );
 
@@ -1077,7 +1164,13 @@ mod tests {
         // `cp draft.md BOARD.md` marks worker_cp as the writer of BOARD.md.
         assert!(
             tracker
-                .record_command(&worker_cp, Some(dir.path()), "cp draft.md BOARD.md", 3.0, &mut next_id)
+                .record_command(
+                    &worker_cp,
+                    Some(dir.path()),
+                    "cp draft.md BOARD.md",
+                    3.0,
+                    &mut next_id
+                )
                 .is_empty()
         );
         {

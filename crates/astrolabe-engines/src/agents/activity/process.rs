@@ -102,7 +102,8 @@ pub fn classify_command(
         return classify_agy(tail);
     }
 
-    let is_claude_exe = exe.is_some_and(|path| path.to_string_lossy().contains("/claude/versions/"));
+    let is_claude_exe =
+        exe.is_some_and(|path| path.to_string_lossy().contains("/claude/versions/"));
     if prog == Some("claude") || is_claude_exe {
         return classify_claude(tail);
     }
@@ -181,7 +182,10 @@ fn classify_codex(tail: &[String]) -> Option<ClassifiedAgent> {
                 i += 1;
                 continue;
             }
-            if let Some(val) = arg.strip_prefix("-m=").or_else(|| arg.strip_prefix("--model=")) {
+            if let Some(val) = arg
+                .strip_prefix("-m=")
+                .or_else(|| arg.strip_prefix("--model="))
+            {
                 model = strip_quotes(val);
                 i += 1;
                 continue;
@@ -197,7 +201,10 @@ fn classify_codex(tail: &[String]) -> Option<ClassifiedAgent> {
                 i += 1;
                 continue;
             }
-            if let Some(val) = arg.strip_prefix("-c=").or_else(|| arg.strip_prefix("--config=")) {
+            if let Some(val) = arg
+                .strip_prefix("-c=")
+                .or_else(|| arg.strip_prefix("--config="))
+            {
                 if let Some(parsed) = parse_config_model(val) {
                     model = Some(parsed);
                 }
@@ -215,7 +222,10 @@ fn classify_codex(tail: &[String]) -> Option<ClassifiedAgent> {
                 i += 1;
                 continue;
             }
-            if let Some(val) = arg.strip_prefix("-C=").or_else(|| arg.strip_prefix("--cd=")) {
+            if let Some(val) = arg
+                .strip_prefix("-C=")
+                .or_else(|| arg.strip_prefix("--cd="))
+            {
                 if let Some(dir) = strip_quotes(val) {
                     cwd_override = Some(PathBuf::from(dir));
                 }
@@ -312,7 +322,10 @@ fn classify_agy(tail: &[String]) -> Option<ClassifiedAgent> {
                 i += 1;
                 continue;
             }
-            if let Some(val) = arg.strip_prefix("-m=").or_else(|| arg.strip_prefix("--model=")) {
+            if let Some(val) = arg
+                .strip_prefix("-m=")
+                .or_else(|| arg.strip_prefix("--model="))
+            {
                 model = strip_quotes(val);
                 i += 1;
                 continue;
@@ -328,7 +341,10 @@ fn classify_agy(tail: &[String]) -> Option<ClassifiedAgent> {
                 i += 1;
                 continue;
             }
-            if let Some(val) = arg.strip_prefix("-p=").or_else(|| arg.strip_prefix("--prompt=")) {
+            if let Some(val) = arg
+                .strip_prefix("-p=")
+                .or_else(|| arg.strip_prefix("--prompt="))
+            {
                 if !val.is_empty() {
                     spawn_prompt = Some(val.to_owned());
                 }
@@ -416,7 +432,10 @@ fn classify_claude(tail: &[String]) -> Option<ClassifiedAgent> {
                 i += 1;
                 continue;
             }
-            if let Some(val) = arg.strip_prefix("-m=").or_else(|| arg.strip_prefix("--model=")) {
+            if let Some(val) = arg
+                .strip_prefix("-m=")
+                .or_else(|| arg.strip_prefix("--model="))
+            {
                 model = strip_quotes(val);
                 i += 1;
                 continue;
@@ -434,7 +453,10 @@ fn classify_claude(tail: &[String]) -> Option<ClassifiedAgent> {
                 i += 1;
                 continue;
             }
-            if let Some(val) = arg.strip_prefix("-p=").or_else(|| arg.strip_prefix("--print=")) {
+            if let Some(val) = arg
+                .strip_prefix("-p=")
+                .or_else(|| arg.strip_prefix("--print="))
+            {
                 saw_print = true;
                 if !val.is_empty() {
                     spawn_prompt = Some(val.to_owned());
@@ -522,7 +544,10 @@ pub struct ProcessTable {
 
 impl Default for ProcessTable {
     fn default() -> Self {
-        Self::new(crate::agents::paths::probe_dir(), crate::agents::paths::signin_dir())
+        Self::new(
+            crate::agents::paths::probe_dir(),
+            crate::agents::paths::signin_dir(),
+        )
     }
 }
 
@@ -578,7 +603,11 @@ impl ProcessTable {
             if let Some(id) = self.active_pid_to_id.get(&cur) {
                 return Some(id.clone());
             }
-            if let Some((_, id)) = self.exited_pid_history.get(&cur).and_then(|hist| hist.last()) {
+            if let Some((_, id)) = self
+                .exited_pid_history
+                .get(&cur)
+                .and_then(|hist| hist.last())
+            {
                 return Some(id.clone());
             }
             let Some(&parent) = self.parent_map.get(&cur) else {
@@ -619,12 +648,19 @@ impl ProcessTable {
     }
 
     fn upsert(&mut self, obs: ObservedProcess) {
-        let reused_after_exit = self.last_exited_at.get(&obs.pid).is_some_and(|&at| obs.started_at > at);
+        let reused_after_exit = self
+            .last_exited_at
+            .get(&obs.pid)
+            .is_some_and(|&at| obs.started_at > at);
         if let Some(ppid) = obs.ppid
             && ppid != 0
         {
-            let keep_prior_parent =
-                !reused_after_exit && ppid == 1 && self.parent_map.get(&obs.pid).is_some_and(|&existing| existing != 1);
+            let keep_prior_parent = !reused_after_exit
+                && ppid == 1
+                && self
+                    .parent_map
+                    .get(&obs.pid)
+                    .is_some_and(|&existing| existing != 1);
             if !keep_prior_parent {
                 self.parent_map.insert(obs.pid, ppid);
             }
@@ -711,7 +747,10 @@ impl ProcessTable {
             };
             node.ended_at = Some(at);
         }
-        self.exited_pid_history.entry(pid).or_default().push((started_at, id));
+        self.exited_pid_history
+            .entry(pid)
+            .or_default()
+            .push((started_at, id));
     }
 
     fn resolve_parent_agent(
@@ -778,7 +817,9 @@ fn process_refresh_kind() -> ProcessRefreshKind {
 
 #[cfg(unix)]
 fn is_same_uid(proc_info: &sysinfo::Process, euid: libc::uid_t) -> bool {
-    proc_info.effective_user_id().is_some_and(|uid| **uid == euid)
+    proc_info
+        .effective_user_id()
+        .is_some_and(|uid| **uid == euid)
         || proc_info.user_id().is_some_and(|uid| **uid == euid)
 }
 
@@ -837,8 +878,8 @@ mod macos_watcher {
     use sysinfo::{Pid, ProcessesToUpdate, System};
 
     use super::{
-        ProcEvent, ProcExit, RECONCILE_EVERY, decode_wait_status, is_same_uid, observed_from_sysinfo,
-        process_refresh_kind,
+        ProcEvent, ProcExit, RECONCILE_EVERY, decode_wait_status, is_same_uid,
+        observed_from_sysinfo, process_refresh_kind,
     };
 
     /// `<sys/proc_info.h>`: `#define PROC_ALL_PIDS 1`.
@@ -888,7 +929,16 @@ mod macos_watcher {
                 udata: std::ptr::null_mut(),
             };
             // SAFETY: `kq` is open and `wake_reg` points to one initialized `kevent`.
-            let rc = unsafe { libc::kevent(kq.as_raw_fd(), &wake_reg, 1, std::ptr::null_mut(), 0, std::ptr::null()) };
+            let rc = unsafe {
+                libc::kevent(
+                    kq.as_raw_fd(),
+                    &wake_reg,
+                    1,
+                    std::ptr::null_mut(),
+                    0,
+                    std::ptr::null(),
+                )
+            };
             if rc < 0 {
                 return Err(io::Error::last_os_error());
             }
@@ -945,7 +995,9 @@ mod macos_watcher {
             return Vec::new();
         }
         let pid_size = size_of::<libc::pid_t>();
-        let cap = (needed as usize / pid_size).saturating_add(1).saturating_mul(2);
+        let cap = (needed as usize / pid_size)
+            .saturating_add(1)
+            .saturating_mul(2);
         let mut buf = vec![0 as libc::pid_t; cap];
         // SAFETY: `buf` has byte capacity `buf.len() * pid_size`.
         let bytes = unsafe {
@@ -961,7 +1013,10 @@ mod macos_watcher {
         }
         let count = (bytes as usize) / pid_size;
         buf.truncate(count);
-        buf.into_iter().filter(|&pid| pid > 0).map(|pid| pid as u32).collect()
+        buf.into_iter()
+            .filter(|&pid| pid > 0)
+            .map(|pid| pid as u32)
+            .collect()
     }
 
     /// Attach `EVFILT_PROC` watches to `pids`, returning `(attached, permission_denied)`.
@@ -1013,7 +1068,9 @@ mod macos_watcher {
                 if watched_pids.insert(pid) {
                     attached.push(pid);
                 }
-            } else if receipt.data as libc::c_int == libc::EPERM || receipt.data as libc::c_int == libc::EACCES {
+            } else if receipt.data as libc::c_int == libc::EPERM
+                || receipt.data as libc::c_int == libc::EACCES
+            {
                 denied.push(pid);
             }
         }
@@ -1066,7 +1123,11 @@ mod macos_watcher {
         events
     }
 
-    fn watch_loop(kq: OwnedFd, wake_rx: OwnedFd, mut on_events: Box<dyn FnMut(Vec<ProcEvent>) + Send>) {
+    fn watch_loop(
+        kq: OwnedFd,
+        wake_rx: OwnedFd,
+        mut on_events: Box<dyn FnMut(Vec<ProcEvent>) + Send>,
+    ) {
         // SAFETY: `geteuid` has no preconditions.
         let euid = unsafe { libc::geteuid() };
         let Ok(mut system) = System::new() else {
@@ -1075,7 +1136,13 @@ mod macos_watcher {
         let mut watched_pids = HashSet::new();
         let mut ignored_pids = HashSet::new();
 
-        let initial = full_reconcile(kq.as_raw_fd(), euid, &mut system, &mut watched_pids, &mut ignored_pids);
+        let initial = full_reconcile(
+            kq.as_raw_fd(),
+            euid,
+            &mut system,
+            &mut watched_pids,
+            &mut ignored_pids,
+        );
         if !initial.is_empty() {
             on_events(initial);
         }
@@ -1156,11 +1223,13 @@ mod macos_watcher {
                     .filter(|pid| !watched_pids.contains(pid) && !ignored_pids.contains(pid))
                     .collect();
                 // Attach EVFILT_PROC before refreshing sysinfo so an immediate exec is not missed.
-                let (attached, denied) = register_proc_watches(kq.as_raw_fd(), &candidate_pids, &mut watched_pids);
+                let (attached, denied) =
+                    register_proc_watches(kq.as_raw_fd(), &candidate_pids, &mut watched_pids);
                 ignored_pids.extend(denied);
 
                 if !attached.is_empty() {
-                    let refresh_pids: Vec<Pid> = attached.iter().copied().map(Pid::from_u32).collect();
+                    let refresh_pids: Vec<Pid> =
+                        attached.iter().copied().map(Pid::from_u32).collect();
                     system.refresh_processes_specifics(
                         ProcessesToUpdate::Some(&refresh_pids),
                         true,
@@ -1204,8 +1273,13 @@ mod macos_watcher {
             }
 
             if n == 0 || Instant::now() >= next_reconcile {
-                let reconciled =
-                    full_reconcile(kq.as_raw_fd(), euid, &mut system, &mut watched_pids, &mut ignored_pids);
+                let reconciled = full_reconcile(
+                    kq.as_raw_fd(),
+                    euid,
+                    &mut system,
+                    &mut watched_pids,
+                    &mut ignored_pids,
+                );
                 if !reconciled.is_empty() {
                     on_events(reconciled);
                 }
@@ -1276,7 +1350,10 @@ mod tests {
         assert_eq!(basic.kind, AgentKind::Codex);
         assert_eq!(basic.label, "Codex");
         assert_eq!(basic.model.as_deref(), Some("gpt-5.4"));
-        assert_eq!(basic.cwd_override, Some(PathBuf::from("/Users/demo/workspace/sub")));
+        assert_eq!(
+            basic.cwd_override,
+            Some(PathBuf::from("/Users/demo/workspace/sub"))
+        );
         assert_eq!(basic.spawn_prompt.as_deref(), Some("Run unit tests"));
 
         let config_model = classify_command(
@@ -1297,7 +1374,10 @@ mod tests {
         )
         .expect("codex exec with -c model should classify");
         assert_eq!(config_model.model.as_deref(), Some("o3-mini"));
-        assert_eq!(config_model.cwd_override, Some(PathBuf::from("/Users/demo/repo")));
+        assert_eq!(
+            config_model.cwd_override,
+            Some(PathBuf::from("/Users/demo/repo"))
+        );
         assert_eq!(config_model.spawn_prompt, None);
 
         // Excluded RPC daemon and listen server.
@@ -1395,7 +1475,13 @@ mod tests {
         // Standard symlink invocation where argv[0] is "claude" and exe resolves to versions/2.1.332.
         let symlinked = classify_command(
             Some(versioned_exe),
-            &s(&["claude", "--model", "claude-sonnet-4-6", "-p", "Review module"]),
+            &s(&[
+                "claude",
+                "--model",
+                "claude-sonnet-4-6",
+                "-p",
+                "Review module",
+            ]),
             Some(cwd),
             probe(),
             signin(),
@@ -1439,7 +1525,13 @@ mod tests {
             "auth", "login", "logout", "update", "doctor", "mcp", "plugin", "install",
         ] {
             assert_eq!(
-                classify_command(Some(versioned_exe), &s(&["claude", sub]), Some(cwd), probe(), signin(),),
+                classify_command(
+                    Some(versioned_exe),
+                    &s(&["claude", sub]),
+                    Some(cwd),
+                    probe(),
+                    signin(),
+                ),
                 None,
                 "claude {sub} should be excluded"
             );
@@ -1471,7 +1563,13 @@ mod tests {
         assert_eq!(
             classify_command(
                 Some(Path::new("/opt/homebrew/bin/codex")),
-                &s(&["codex", "exec", "-C", &probe().display().to_string(), "status"]),
+                &s(&[
+                    "codex",
+                    "exec",
+                    "-C",
+                    &probe().display().to_string(),
+                    "status"
+                ]),
                 Some(Path::new("/Users/demo/workspace")),
                 probe(),
                 signin(),
@@ -1575,7 +1673,13 @@ mod tests {
             pid: 401,
             ppid: Some(400),
             exe: Some(PathBuf::from("/Users/demo/.local/bin/claude")),
-            args: s(&["claude", "--model", "claude-sonnet-4-6", "-p", "Verify report"]),
+            args: s(&[
+                "claude",
+                "--model",
+                "claude-sonnet-4-6",
+                "-p",
+                "Verify report",
+            ]),
             cwd: Some(PathBuf::from("/Users/demo/repo")),
             started_at: 1035.0,
         }));

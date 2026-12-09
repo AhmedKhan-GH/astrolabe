@@ -212,7 +212,9 @@ impl TranscriptReader {
         };
         let parsed_ts = parse_timestamp_field(&val, "timestamp");
         let at = parsed_ts.unwrap_or(fallback_now);
-        let Some(kind) = str_field(&val, "type") else { return };
+        let Some(kind) = str_field(&val, "type") else {
+            return;
+        };
         let payload = val.get("payload");
 
         match kind {
@@ -260,7 +262,9 @@ impl TranscriptReader {
             }
             "event_msg" => {
                 let Some(p) = payload else { return };
-                let Some(ptype) = str_field(p, "type") else { return };
+                let Some(ptype) = str_field(p, "type") else {
+                    return;
+                };
                 match ptype {
                     "thread_settings_applied" => {
                         if let Some(ts) = p.get("thread_settings") {
@@ -317,7 +321,9 @@ impl TranscriptReader {
             }
             "response_item" => {
                 let Some(p) = payload else { return };
-                let Some(ptype) = str_field(p, "type") else { return };
+                let Some(ptype) = str_field(p, "type") else {
+                    return;
+                };
                 match ptype {
                     "message" => {
                         let role = str_field(p, "role").unwrap_or("");
@@ -331,8 +337,12 @@ impl TranscriptReader {
                     }
                     "function_call" | "custom_tool_call" => {
                         let name = str_field(p, "name").unwrap_or("tool").to_owned();
-                        if let Some(call_id) = str_field(p, "call_id").or_else(|| str_field(p, "id")) {
-                            self.codex.tool_calls.insert(call_id.to_owned(), name.clone());
+                        if let Some(call_id) =
+                            str_field(p, "call_id").or_else(|| str_field(p, "id"))
+                        {
+                            self.codex
+                                .tool_calls
+                                .insert(call_id.to_owned(), name.clone());
                         }
                         let raw_args = if ptype == "function_call" {
                             p.get("arguments").or_else(|| p.get("input"))
@@ -375,7 +385,13 @@ impl TranscriptReader {
         }
     }
 
-    fn emit_codex_message(&mut self, at: f64, kind: FeedKind, text: String, delta: &mut TranscriptDelta) {
+    fn emit_codex_message(
+        &mut self,
+        at: f64,
+        kind: FeedKind,
+        text: String,
+        delta: &mut TranscriptDelta,
+    ) {
         let key = text.trim();
         if key.is_empty() {
             return;
@@ -410,7 +426,9 @@ impl TranscriptReader {
         let parsed_ts = parse_timestamp_field(&val, "timestamp")
             .or_else(|| step_update.and_then(|s| parse_timestamp_field(s, "timestamp")));
         let at = parsed_ts.unwrap_or(fallback_now);
-        let Some(event) = str_field(&val, "event") else { return };
+        let Some(event) = str_field(&val, "event") else {
+            return;
+        };
 
         match event {
             "init" => {
@@ -476,8 +494,8 @@ impl TranscriptReader {
                             self.agy.next_anon_step
                         });
                         let tool_info = step.get("tool_info");
-                        let name_from_event =
-                            str_field(step, "tool_name").or_else(|| tool_info.and_then(|ti| str_field(ti, "name")));
+                        let name_from_event = str_field(step, "tool_name")
+                            .or_else(|| tool_info.and_then(|ti| str_field(ti, "name")));
                         let params = tool_info
                             .and_then(|ti| ti.get("parameters"))
                             .or_else(|| step.get("parameters"));
@@ -559,18 +577,25 @@ impl TranscriptReader {
                             let mut sum = TokenUsage::default();
                             for u in self.agy.step_usage.values() {
                                 sum.input_tokens = sum.input_tokens.saturating_add(u.input_tokens);
-                                sum.output_tokens = sum.output_tokens.saturating_add(u.output_tokens);
+                                sum.output_tokens =
+                                    sum.output_tokens.saturating_add(u.output_tokens);
                                 sum.total_tokens = sum.total_tokens.saturating_add(u.total_tokens);
                             }
                             delta.tokens = Some(sum);
                         }
                         if let Some(chunk) = str_field(step, "text_delta") {
-                            self.agy.response_deltas.entry(key).or_default().push_str(chunk);
+                            self.agy
+                                .response_deltas
+                                .entry(key)
+                                .or_default()
+                                .push_str(chunk);
                         }
                         let state = str_field(step, "state")
                             .or_else(|| str_field(step, "status"))
                             .unwrap_or("");
-                        if let Some(text) = str_field(step, "text").or_else(|| str_field(step, "response")) {
+                        if let Some(text) =
+                            str_field(step, "text").or_else(|| str_field(step, "response"))
+                        {
                             self.agy.response_deltas.remove(&key);
                             self.emit_agy_reply(at, text, delta);
                         } else if state.eq_ignore_ascii_case("DONE")
@@ -590,7 +615,8 @@ impl TranscriptReader {
                 if let Some(resp) = str_field(res, "response") {
                     self.emit_agy_reply(at, resp, delta);
                 }
-                if str_field(res, "status").or_else(|| str_field(&val, "status")) == Some("SUCCESS") {
+                if str_field(res, "status").or_else(|| str_field(&val, "status")) == Some("SUCCESS")
+                {
                     delta.clean_completion = true;
                 }
             }
@@ -648,13 +674,16 @@ impl TranscriptReader {
         if let Some(cwd) = str_field(&val, "cwd") {
             delta.cwd = Some(PathBuf::from(cwd));
         }
-        let Some(kind) = str_field(&val, "type") else { return };
+        let Some(kind) = str_field(&val, "type") else {
+            return;
+        };
 
         match kind {
             "attachment" => {
                 if let Some(att) = val.get("attachment")
                     && str_field(att, "type") == Some("model")
-                    && let Some(model_id) = att.get("identity").and_then(|id| str_field(id, "modelId"))
+                    && let Some(model_id) =
+                        att.get("identity").and_then(|id| str_field(id, "modelId"))
                 {
                     delta.model = Some(model_id.to_owned());
                 }
@@ -665,7 +694,9 @@ impl TranscriptReader {
                 }
             }
             "assistant" => {
-                let Some(msg) = val.get("message") else { return };
+                let Some(msg) = val.get("message") else {
+                    return;
+                };
                 if let Some(model) = str_field(msg, "model")
                     && model != "<synthetic>"
                 {
@@ -691,8 +722,10 @@ impl TranscriptReader {
                                 .or_insert((input, output));
                         }
                         None => {
-                            self.claude.anon_usage.0 = self.claude.anon_usage.0.saturating_add(input);
-                            self.claude.anon_usage.1 = self.claude.anon_usage.1.saturating_add(output);
+                            self.claude.anon_usage.0 =
+                                self.claude.anon_usage.0.saturating_add(input);
+                            self.claude.anon_usage.1 =
+                                self.claude.anon_usage.1.saturating_add(output);
                         }
                     }
                     let (mut total_in, mut total_out) = self.claude.anon_usage;
@@ -743,7 +776,8 @@ impl TranscriptReader {
                                         let spawn = SubagentSpawn {
                                             tool_use_id: id.clone(),
                                             agent_id: None,
-                                            description: str_field(inp, "description").map(str::to_owned),
+                                            description: str_field(inp, "description")
+                                                .map(str::to_owned),
                                             model: str_field(inp, "model").map(str::to_owned),
                                             prompt: str_field(inp, "prompt").map(str::to_owned),
                                             output_file: None,
@@ -752,7 +786,9 @@ impl TranscriptReader {
                                             at,
                                         };
                                         if !id.is_empty() {
-                                            self.claude.pending_subagents.insert(id.clone(), spawn.clone());
+                                            self.claude
+                                                .pending_subagents
+                                                .insert(id.clone(), spawn.clone());
                                             self.claude.spawn_order.push(id);
                                         }
                                         delta.subagents.push(spawn);
@@ -777,7 +813,8 @@ impl TranscriptReader {
                             .filter(|b| str_field(b, "type") == Some("tool_result"))
                             .filter_map(|b| {
                                 let tuid = str_field(b, "tool_use_id")?.to_owned();
-                                let is_err = b.get("is_error").and_then(Value::as_bool).unwrap_or(false);
+                                let is_err =
+                                    b.get("is_error").and_then(Value::as_bool).unwrap_or(false);
                                 Some((tuid, is_err))
                             })
                             .collect()
@@ -809,7 +846,12 @@ impl TranscriptReader {
                                 .spawn_order
                                 .iter()
                                 .rev()
-                                .find(|id| self.claude.pending_subagents.get(*id).is_some_and(|s| !s.finished))
+                                .find(|id| {
+                                    self.claude
+                                        .pending_subagents
+                                        .get(*id)
+                                        .is_some_and(|s| !s.finished)
+                                })
                                 .cloned()
                         })
                         .or_else(|| self.claude.spawn_order.last().cloned())
@@ -877,9 +919,16 @@ impl TranscriptReader {
                                 }
                                 Some("tool_result") => {
                                     let tuid = str_field(block, "tool_use_id");
-                                    let tool = tuid.and_then(|id| self.claude.tool_names.get(id).cloned());
-                                    let is_error = block.get("is_error").and_then(Value::as_bool).unwrap_or(false);
-                                    let text = block.get("content").map(extract_value_text).unwrap_or_default();
+                                    let tool =
+                                        tuid.and_then(|id| self.claude.tool_names.get(id).cloned());
+                                    let is_error = block
+                                        .get("is_error")
+                                        .and_then(Value::as_bool)
+                                        .unwrap_or(false);
+                                    let text = block
+                                        .get("content")
+                                        .map(extract_value_text)
+                                        .unwrap_or_default();
                                     delta.items.push(FeedItem {
                                         at,
                                         kind: FeedKind::ToolResult,
@@ -890,7 +939,8 @@ impl TranscriptReader {
                                     if let Some(tuid) = tuid
                                         && !is_async_launch
                                         && !emitted_subagent_ids.contains(tuid)
-                                        && let Some(prev) = self.claude.pending_subagents.get_mut(tuid)
+                                        && let Some(prev) =
+                                            self.claude.pending_subagents.get_mut(tuid)
                                     {
                                         prev.finished = true;
                                         prev.is_error = is_error;
@@ -912,7 +962,9 @@ impl TranscriptReader {
 }
 
 fn str_field<'a>(obj: &'a Value, key: &str) -> Option<&'a str> {
-    obj.get(key).and_then(Value::as_str).filter(|s| !s.is_empty())
+    obj.get(key)
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
 }
 
 fn u64_field(obj: &Value, key: &str) -> u64 {
@@ -973,7 +1025,9 @@ fn extract_value_text(val: &Value) -> String {
                     if !s.is_empty() {
                         parts.push(s.to_owned());
                     }
-                } else if let Some(s) = str_field(item, "text").or_else(|| str_field(item, "output_text")) {
+                } else if let Some(s) =
+                    str_field(item, "text").or_else(|| str_field(item, "output_text"))
+                {
                     parts.push(s.to_owned());
                 }
             }
@@ -1057,11 +1111,16 @@ fn summarize_tool_input(val: &Value) -> String {
 }
 
 fn join_string_array(arr: &[Value]) -> String {
-    arr.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(" ")
+    arr.iter()
+        .filter_map(Value::as_str)
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 fn extract_path_field(obj: &Value, keys: &[&str]) -> Option<PathBuf> {
-    keys.iter().find_map(|k| str_field(obj, k)).map(PathBuf::from)
+    keys.iter()
+        .find_map(|k| str_field(obj, k))
+        .map(PathBuf::from)
 }
 
 fn extract_command_string(val: &Value) -> Option<String> {
@@ -1116,7 +1175,9 @@ fn extract_codex_tool_touches(name: &str, args: &Value, at: f64, delta: &mut Tra
     let obj = parsed.as_ref().unwrap_or(args);
     match base {
         "read_file" | "view_file" | "open_file" | "Read" => {
-            if let Some(path) = extract_path_field(obj, &["path", "file_path", "Path", "TargetFile", "file"]) {
+            if let Some(path) =
+                extract_path_field(obj, &["path", "file_path", "Path", "TargetFile", "file"])
+            {
                 delta.file_touches.push(FileTouch {
                     path,
                     access: FileAccess::Read,
@@ -1125,7 +1186,9 @@ fn extract_codex_tool_touches(name: &str, args: &Value, at: f64, delta: &mut Tra
             }
         }
         "write_file" | "edit_file" | "create_file" | "Write" | "Edit" | "MultiEdit" => {
-            if let Some(path) = extract_path_field(obj, &["path", "file_path", "Path", "TargetFile", "file"]) {
+            if let Some(path) =
+                extract_path_field(obj, &["path", "file_path", "Path", "TargetFile", "file"])
+            {
                 delta.file_touches.push(FileTouch {
                     path,
                     access: FileAccess::Write,
@@ -1158,7 +1221,8 @@ fn extract_codex_tool_touches(name: &str, args: &Value, at: f64, delta: &mut Tra
                 });
             }
         }
-        "exec" | "shell" | "shell_command" | "exec_command" | "local_shell" | "run_command" | "Bash" | "bash" => {
+        "exec" | "shell" | "shell_command" | "exec_command" | "local_shell" | "run_command"
+        | "Bash" | "bash" => {
             if let Some(cmd) = extract_command_string(args) {
                 delta.command_texts.push((Some(at), cmd));
             }
@@ -1170,7 +1234,9 @@ fn extract_codex_tool_touches(name: &str, args: &Value, at: f64, delta: &mut Tra
 fn extract_agy_tool_touches(name: &str, params: &Value, at: f64, delta: &mut TranscriptDelta) {
     match name {
         "read_file" | "view_file" => {
-            if let Some(path) = extract_path_field(params, &["Path", "path", "file_path", "AbsolutePath"]) {
+            if let Some(path) =
+                extract_path_field(params, &["Path", "path", "file_path", "AbsolutePath"])
+            {
                 delta.file_touches.push(FileTouch {
                     path,
                     access: FileAccess::Read,
@@ -1179,7 +1245,9 @@ fn extract_agy_tool_touches(name: &str, params: &Value, at: f64, delta: &mut Tra
             }
         }
         "write_file" | "edit_file" | "replace_file_content" | "multi_replace_file_content" => {
-            if let Some(path) = extract_path_field(params, &["Path", "path", "file_path", "TargetFile"]) {
+            if let Some(path) =
+                extract_path_field(params, &["Path", "path", "file_path", "TargetFile"])
+            {
                 delta.file_touches.push(FileTouch {
                     path,
                     access: FileAccess::Write,
@@ -1208,7 +1276,9 @@ fn extract_claude_tool_touches(name: &str, input: &Value, at: f64, delta: &mut T
             }
         }
         "Write" | "Edit" | "MultiEdit" | "NotebookEdit" | "write_file" | "edit_file" => {
-            if let Some(path) = extract_path_field(input, &["file_path", "notebook_path", "path", "Path"]) {
+            if let Some(path) =
+                extract_path_field(input, &["file_path", "notebook_path", "path", "Path"])
+            {
                 delta.file_touches.push(FileTouch {
                     path,
                     access: FileAccess::Write,
@@ -1256,7 +1326,10 @@ mod tests {
         }
         let lines = tailer.read_new_lines(&file).unwrap();
         assert_eq!(lines, vec!["partial tail"]);
-        assert_eq!(tailer.offset(), "first line\r\nsecond\npartial tail\n".len() as u64);
+        assert_eq!(
+            tailer.offset(),
+            "first line\r\nsecond\npartial tail\n".len() as u64
+        );
 
         // Truncate/rotate to a shorter file and verify offset resets to 0.
         std::fs::write(&file, "rotated\n").unwrap();
@@ -1312,7 +1385,11 @@ mod tests {
         assert_eq!(delta.rate_limits.len(), 1);
         assert_eq!(delta.rate_limits[0].0, "codex");
         assert_eq!(
-            delta.rate_limits[0].2.primary.as_ref().and_then(|w| w.used_percent),
+            delta.rate_limits[0]
+                .2
+                .primary
+                .as_ref()
+                .and_then(|w| w.used_percent),
             Some(18.5)
         );
         assert!(delta.clean_completion);
@@ -1386,15 +1463,28 @@ mod tests {
             summary,
             vec![
                 (FeedKind::Prompt, None, false, "Inspect board"),
-                (FeedKind::ToolCall, Some("read_file"), false, "/workspace/proj/BOARD.md"),
+                (
+                    FeedKind::ToolCall,
+                    Some("read_file"),
+                    false,
+                    "/workspace/proj/BOARD.md"
+                ),
                 (FeedKind::ToolResult, Some("read_file"), false, "line one"),
-                (FeedKind::ToolCall, Some("run_command"), false, "echo ok >> BOARD.md"),
+                (
+                    FeedKind::ToolCall,
+                    Some("run_command"),
+                    false,
+                    "echo ok >> BOARD.md"
+                ),
                 (FeedKind::ToolResult, Some("run_command"), true, "exit 1"),
                 (FeedKind::Reply, None, false, "Board reviewed."),
             ]
         );
         assert_eq!(delta.file_touches.len(), 1);
-        assert_eq!(delta.file_touches[0].path, PathBuf::from("/workspace/proj/BOARD.md"));
+        assert_eq!(
+            delta.file_touches[0].path,
+            PathBuf::from("/workspace/proj/BOARD.md")
+        );
         assert_eq!(delta.file_touches[0].access, FileAccess::Read);
         assert_eq!(
             delta.command_texts,
@@ -1436,7 +1526,10 @@ mod tests {
 
         // Verify Read touch and is_error tool_result.
         assert_eq!(delta.file_touches.len(), 1);
-        assert_eq!(delta.file_touches[0].path, PathBuf::from("/workspace/app/STATUS.md"));
+        assert_eq!(
+            delta.file_touches[0].path,
+            PathBuf::from("/workspace/app/STATUS.md")
+        );
         assert_eq!(delta.file_touches[0].access, FileAccess::Read);
         let err_res = delta
             .items
@@ -1451,7 +1544,10 @@ mod tests {
         assert_eq!(delta.subagents[0].tool_use_id, "tu-async");
         assert!(!delta.subagents[0].finished);
         assert_eq!(delta.subagents[1].tool_use_id, "tu-async");
-        assert_eq!(delta.subagents[1].agent_id.as_deref(), Some("agent-async-1"));
+        assert_eq!(
+            delta.subagents[1].agent_id.as_deref(),
+            Some("agent-async-1")
+        );
         assert_eq!(
             delta.subagents[1].output_file,
             Some(PathBuf::from("/tmp/claude-501/tasks/agent-async-1.output"))
@@ -1461,7 +1557,10 @@ mod tests {
         assert!(!delta.subagents[2].finished);
         assert_eq!(delta.subagents[3].tool_use_id, "tu-sync");
         assert_eq!(delta.subagents[3].agent_id.as_deref(), Some("agent-sync-2"));
-        assert_eq!(delta.subagents[3].model.as_deref(), Some("claude-haiku-4-5"));
+        assert_eq!(
+            delta.subagents[3].model.as_deref(),
+            Some("claude-haiku-4-5")
+        );
         assert!(delta.subagents[3].finished);
         assert!(!delta.subagents[3].is_error);
 

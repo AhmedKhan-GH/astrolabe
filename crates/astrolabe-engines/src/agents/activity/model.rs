@@ -214,7 +214,10 @@ impl ActivitySnapshot {
     }
 
     pub fn running_count(&self) -> usize {
-        self.agents.iter().filter(|a| a.state == AgentRunState::Running).count()
+        self.agents
+            .iter()
+            .filter(|a| a.state == AgentRunState::Running)
+            .count()
     }
 
     /// Return `(agent_index, depth)` pairs in deterministic pre-order traversal.
@@ -237,7 +240,11 @@ impl ActivitySnapshot {
         let mut roots: Vec<usize> = Vec::new();
 
         for (i, agent) in self.agents.iter().enumerate() {
-            match agent.parent_id.as_ref().and_then(|pid| id_to_idx.get(pid).copied()) {
+            match agent
+                .parent_id
+                .as_ref()
+                .and_then(|pid| id_to_idx.get(pid).copied())
+            {
                 Some(parent_idx) if parent_idx != i => children[parent_idx].push(i),
                 _ => roots.push(i),
             }
@@ -246,7 +253,9 @@ impl ActivitySnapshot {
         let cmp_agents = |&a: &usize, &b: &usize| {
             let lhs = &self.agents[a];
             let rhs = &self.agents[b];
-            lhs.started_at.total_cmp(&rhs.started_at).then_with(|| lhs.id.cmp(&rhs.id))
+            lhs.started_at
+                .total_cmp(&rhs.started_at)
+                .then_with(|| lhs.id.cmp(&rhs.id))
         };
 
         roots.sort_by(cmp_agents);
@@ -296,7 +305,12 @@ mod tests {
     use super::*;
     use crate::agents::Provider;
 
-    fn node(id: &str, parent_id: Option<&str>, started_at: f64, ended_at: Option<f64>) -> AgentNode {
+    fn node(
+        id: &str,
+        parent_id: Option<&str>,
+        started_at: f64,
+        ended_at: Option<f64>,
+    ) -> AgentNode {
         AgentNode {
             id: AgentId::new(id),
             pid: None,
@@ -304,7 +318,11 @@ mod tests {
             kind: AgentKind::Claude,
             label: id.to_owned(),
             model: None,
-            state: if ended_at.is_some() { AgentRunState::Finished } else { AgentRunState::Running },
+            state: if ended_at.is_some() {
+                AgentRunState::Finished
+            } else {
+                AgentRunState::Running
+            },
             started_at,
             ended_at,
             cwd: None,
@@ -336,7 +354,13 @@ mod tests {
         assert_eq!(FeedKind::Reply.label(), "Reply");
 
         assert_eq!(MessageKind::SpawnPrompt.label(), "Spawn");
-        assert_eq!(MessageKind::CoordinationFile { path: PathBuf::from("/tmp/coord.md") }.label(), "Watched File");
+        assert_eq!(
+            MessageKind::CoordinationFile {
+                path: PathBuf::from("/tmp/coord.md")
+            }
+            .label(),
+            "Watched File"
+        );
 
         let unlinked = LinkState::default();
         assert!(!unlinked.is_linked());
@@ -381,11 +405,17 @@ mod tests {
         };
 
         assert_eq!(snap.running_count(), 5);
-        assert_eq!(snap.agent(&AgentId::new("d-grandchild")).map(|n| n.started_at), Some(25.0));
+        assert_eq!(
+            snap.agent(&AgentId::new("d-grandchild"))
+                .map(|n| n.started_at),
+            Some(25.0)
+        );
 
         let rows = snap.tree_rows();
-        let ordered: Vec<(&str, usize)> =
-            rows.iter().map(|&(idx, depth)| (snap.agents[idx].id.as_str(), depth)).collect();
+        let ordered: Vec<(&str, usize)> = rows
+            .iter()
+            .map(|&(idx, depth)| (snap.agents[idx].id.as_str(), depth))
+            .collect();
 
         assert_eq!(
             ordered,
@@ -415,8 +445,10 @@ mod tests {
         };
 
         let rows = snap.tree_rows();
-        let ordered: Vec<(&str, usize)> =
-            rows.iter().map(|&(idx, depth)| (snap.agents[idx].id.as_str(), depth)).collect();
+        let ordered: Vec<(&str, usize)> = rows
+            .iter()
+            .map(|&(idx, depth)| (snap.agents[idx].id.as_str(), depth))
+            .collect();
 
         assert_eq!(
             ordered,
