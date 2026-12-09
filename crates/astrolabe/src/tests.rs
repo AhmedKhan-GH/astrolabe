@@ -767,3 +767,885 @@ fn offscreen_capture_repos_and_agents_demo_pngs() {
         std::fs::copy(&agents_path, scratch.join("agents-panel.png")).expect("copy agents-panel.png to scratch");
     }
 }
+
+#[test]
+fn activity_snapshot_driven_by_synthetic_codex_agy_claude_and_coordination_logs() {
+    use std::fs::OpenOptions;
+    use std::io::Write;
+
+    use astrolabe_engines::agents::activity::{
+        ActivityEnv, ActivityPipeline, AgentKind, AgentRunState, FeedKind, LinkState, MessageKind,
+        link::{ProcOpenFile, ProcOpenFiles, encode_claude_project_dir},
+        process::{ObservedProcess, ProcEvent, ProcExit},
+    };
+    use astrolabe_engines::agents::{Engine, demo_data_at, limits::codex, paths as agent_paths};
+    use serde_json::json;
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let home = root.join("home");
+    let tmp = root.join("tmp");
+    let workspace = root.join("workspace/sextant-parser");
+    let workspace_b = root.join("workspace/compass-ui");
+
+    let encoded_ws = encode_claude_project_dir(workspace.to_str().unwrap());
+    let claude_session = home.join(".claude/projects").join(&encoded_ws).join("ses-lead.jsonl");
+    let claude_pid_meta = home.join(".claude/sessions/5100.json");
+    let subagent_output = tmp
+        .join("claude-501")
+        .join(&encoded_ws)
+        .join("tasks/sub42.output");
+    let agy_log = workspace.join("scratch/workers/neon-1.log");
+    let agy_presence = home.join(".gemini/antigravity-cli/presence/conv-neon-1.lock");
+    let codex_rollout = home.join(".codex/sessions/2026/12/08/rollout-2026-12-08T16-00-02-codex1.jsonl");
+    let board_path = workspace.join("scratch/BOARD.md");
+
+    for parent in [
+        &workspace,
+        &workspace_b,
+        claude_session.parent().unwrap(),
+        claude_pid_meta.parent().unwrap(),
+        subagent_output.parent().unwrap(),
+        agy_log.parent().unwrap(),
+        agy_presence.parent().unwrap(),
+        codex_rollout.parent().unwrap(),
+        board_path.parent().unwrap(),
+    ] {
+        std::fs::create_dir_all(parent).unwrap();
+    }
+
+    let fixed_now = codex::epoch("2026-12-08T16:05:00Z").unwrap();
+    let lead_start = codex::epoch("2026-12-08T15:58:00Z").unwrap();
+    let agy_start = codex::epoch("2026-12-08T15:59:30Z").unwrap();
+    let codex_start = codex::epoch("2026-12-08T16:00:00Z").unwrap();
+    let codex_end = codex::epoch("2026-12-08T16:03:00Z").unwrap();
+    let unlinked_start = codex::epoch("2026-12-08T16:04:00Z").unwrap();
+
+    // 1. Hand-written synthetic Claude parent metadata + initial session lines (spawns async subagent + reads BOARD.md).
+    std::fs::write(
+        &claude_pid_meta,
+        json!({
+            "pid": 5100,
+            "sessionId": "ses-lead",
+            "cwd": workspace.to_string_lossy(),
+            "startedAt": "2026-12-08T15:58:01Z",
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let claude_initial_lines = [
+        json!({
+            "type": "user",
+            "timestamp": "2026-12-08T15:58:05Z",
+            "sessionId": "ses-lead",
+            "cwd": workspace.to_string_lossy(),
+            "message": {
+                "role": "user",
+                "content": "Coordinate parser bounds audit, board update, and test verification."
+            }
+        }),
+        json!({
+            "type": "assistant",
+            "timestamp": "2026-12-08T15:59:00Z",
+            "sessionId": "ses-lead",
+            "cwd": workspace.to_string_lossy(),
+            "message": {
+                "id": "msg-lead-1",
+                "model": "claude-opus-4-6",
+                "usage": { "input_tokens": 14200, "output_tokens": 920 },
+                "content": [{
+                    "type": "tool_use",
+                    "id": "toolu-agent-1",
+                    "name": "Agent",
+                    "input": {
+                        "description": "Claude Subagent",
+                        "model": "claude-sonnet-4-6",
+                        "prompt": "Verify parser bounds"
+                    }
+                }]
+            }
+        }),
+        json!({
+            "type": "user",
+            "timestamp": "2026-12-08T15:59:02Z",
+            "sessionId": "ses-lead",
+            "cwd": workspace.to_string_lossy(),
+            "toolUseResult": {
+                "status": "async_launched",
+                "agentId": "sub42",
+                "description": "Claude Subagent",
+                "prompt": "Verify parser bounds",
+                "outputFile": subagent_output.to_string_lossy()
+            },
+            "message": {
+                "role": "user",
+                "content": [{
+                    "type": "tool_result",
+                    "tool_use_id": "toolu-agent-1",
+                    "content": "Subagent sub42 launched"
+                }]
+            }
+        }),
+        json!({
+            "type": "assistant",
+            "timestamp": "2026-12-08T16:00:30Z",
+            "sessionId": "ses-lead",
+            "cwd": workspace.to_string_lossy(),
+            "message": {
+                "id": "msg-lead-2",
+                "model": "claude-opus-4-6",
+                "usage": { "input_tokens": 18400, "output_tokens": 1180 },
+                "content": [{
+                    "type": "tool_use",
+                    "id": "toolu-read-1",
+                    "name": "Read",
+                    "input": {
+                        "file_path": "scratch/BOARD.md"
+                    }
+                }]
+            }
+        }),
+        json!({
+            "type": "user",
+            "timestamp": "2026-12-08T16:00:31Z",
+            "sessionId": "ses-lead",
+            "cwd": workspace.to_string_lossy(),
+            "message": {
+                "role": "user",
+                "content": [{
+                    "type": "tool_result",
+                    "tool_use_id": "toolu-read-1",
+                    "content": "board ready"
+                }]
+            }
+        }),
+    ];
+    std::fs::write(
+        &claude_session,
+        claude_initial_lines
+            .iter()
+            .map(serde_json::Value::to_string)
+            .collect::<Vec<_>>()
+            .join("\n")
+            + "\n",
+    )
+    .unwrap();
+
+    // 2. Hand-written synthetic Claude subagent task transcript.
+    let subagent_lines = [
+        json!({
+            "type": "user",
+            "timestamp": "2026-12-08T15:59:03Z",
+            "cwd": workspace.to_string_lossy(),
+            "message": {
+                "role": "user",
+                "content": "Verify parser bounds"
+            }
+        }),
+        json!({
+            "type": "assistant",
+            "timestamp": "2026-12-08T16:00:10Z",
+            "cwd": workspace.to_string_lossy(),
+            "message": {
+                "id": "msg-sub-1",
+                "model": "claude-sonnet-4-6",
+                "usage": { "input_tokens": 9600, "output_tokens": 610 },
+                "content": [{
+                    "type": "tool_use",
+                    "id": "toolu-grep-1",
+                    "name": "Grep",
+                    "input": {
+                        "path": "crates/parser/src",
+                        "pattern": "split_at"
+                    }
+                }]
+            }
+        }),
+        json!({
+            "type": "user",
+            "timestamp": "2026-12-08T16:00:12Z",
+            "cwd": workspace.to_string_lossy(),
+            "message": {
+                "role": "user",
+                "content": [{
+                    "type": "tool_result",
+                    "tool_use_id": "toolu-grep-1",
+                    "content": "0 unchecked slice splits found"
+                }]
+            }
+        }),
+        json!({
+            "type": "assistant",
+            "timestamp": "2026-12-08T16:01:55Z",
+            "cwd": workspace.to_string_lossy(),
+            "message": {
+                "id": "msg-sub-2",
+                "model": "claude-sonnet-4-6",
+                "usage": { "input_tokens": 11200, "output_tokens": 1440 },
+                "content": [{
+                    "type": "text",
+                    "text": "All parser slice bounds are checked before indexing."
+                }]
+            }
+        }),
+    ];
+    std::fs::write(
+        &subagent_output,
+        subagent_lines
+            .iter()
+            .map(serde_json::Value::to_string)
+            .collect::<Vec<_>>()
+            .join("\n")
+            + "\n",
+    )
+    .unwrap();
+
+    // 3. Hand-written synthetic agy stream-json log + presence lock.
+    std::fs::write(&agy_presence, "").unwrap();
+    let agy_lines = [
+        json!({
+            "event": "init",
+            "conversation_id": "conv-neon-1",
+            "model": "gemini-4-neon-xhigh",
+            "cwd": workspace.to_string_lossy(),
+            "timestamp": "2026-12-08T15:59:31Z"
+        }),
+        json!({
+            "event": "step_update",
+            "timestamp": "2026-12-08T15:59:32Z",
+            "step_update": {
+                "step_index": 0,
+                "step_type": "user_input",
+                "text": "Update BOARD.md after verifying parser reader"
+            }
+        }),
+        json!({
+            "event": "step_update",
+            "timestamp": "2026-12-08T16:04:58Z",
+            "step_update": {
+                "step_index": 1,
+                "step_type": "tool",
+                "tool_name": "write_file",
+                "state": "ACTIVE",
+                "tool_info": {
+                    "name": "write_file",
+                    "parameters": {
+                        "Path": board_path.to_string_lossy(),
+                        "Content": "neon-1: parser verification green\n"
+                    }
+                }
+            }
+        }),
+        json!({
+            "event": "step_update",
+            "timestamp": "2026-12-08T16:04:59Z",
+            "step_update": {
+                "step_index": 1,
+                "step_type": "tool",
+                "tool_name": "write_file",
+                "state": "DONE",
+                "tool_info": {
+                    "name": "write_file",
+                    "output": "Appended status entry to BOARD.md"
+                }
+            }
+        }),
+        json!({
+            "event": "step_update",
+            "timestamp": "2026-12-08T16:04:59Z",
+            "step_update": {
+                "step_index": 2,
+                "step_type": "agent_response",
+                "text": "Status posted to BOARD.md.",
+                "usage": {
+                    "input_tokens": 28400,
+                    "output_tokens": 3920,
+                    "total_tokens": 32320
+                }
+            }
+        }),
+    ];
+    std::fs::write(
+        &agy_log,
+        agy_lines
+            .iter()
+            .map(serde_json::Value::to_string)
+            .collect::<Vec<_>>()
+            .join("\n")
+            + "\n",
+    )
+    .unwrap();
+
+    // 4. Hand-written synthetic Codex rollout for an exited (Died) process.
+    let codex_lines = [
+        json!({
+            "timestamp": "2026-12-08T16:00:02Z",
+            "type": "session_meta",
+            "payload": {
+                "id": "codex1",
+                "cwd": workspace.to_string_lossy(),
+                "timestamp": "2026-12-08T16:00:02Z"
+            }
+        }),
+        json!({
+            "timestamp": "2026-12-08T16:00:03Z",
+            "type": "turn_context",
+            "payload": {
+                "cwd": workspace.to_string_lossy(),
+                "model": "gpt-5.4"
+            }
+        }),
+        json!({
+            "timestamp": "2026-12-08T16:00:04Z",
+            "type": "response_item",
+            "payload": {
+                "type": "message",
+                "role": "user",
+                "content": [{ "type": "input_text", "text": "Run parser bounds verification suite" }]
+            }
+        }),
+        json!({
+            "timestamp": "2026-12-08T16:01:10Z",
+            "type": "response_item",
+            "payload": {
+                "type": "function_call",
+                "name": "exec",
+                "call_id": "call-exec-1",
+                "arguments": "{\"command\":\"cargo test -p parser-core\"}"
+            }
+        }),
+        json!({
+            "timestamp": "2026-12-08T16:02:58Z",
+            "type": "response_item",
+            "payload": {
+                "type": "function_call_output",
+                "call_id": "call-exec-1",
+                "status": "error",
+                "is_error": true,
+                "output": "exit code 1: bounds assertion failed on empty slice"
+            }
+        }),
+        json!({
+            "timestamp": "2026-12-08T16:02:59Z",
+            "type": "event_msg",
+            "payload": {
+                "type": "token_count",
+                "info": {
+                    "total_token_usage": {
+                        "input_tokens": 11400,
+                        "output_tokens": 820,
+                        "total_tokens": 12220
+                    }
+                }
+            }
+        }),
+    ];
+    std::fs::write(
+        &codex_rollout,
+        codex_lines
+            .iter()
+            .map(serde_json::Value::to_string)
+            .collect::<Vec<_>>()
+            .join("\n")
+            + "\n",
+    )
+    .unwrap();
+
+    // 5. Watched coordination file starts empty before the worker's live append.
+    std::fs::write(&board_path, "").unwrap();
+
+    // Run everything through the REAL ActivityPipeline (ProcessTable + link_* + TranscriptReader + CoordinationTracker).
+    let env = ActivityEnv {
+        home: home.clone(),
+        probe_dir: root.join("probe"),
+        signin_dir: root.join("signin"),
+        tmp_roots: vec![tmp.clone()],
+        settings_file: None,
+    };
+    let mut pipeline = ActivityPipeline::new(env, false);
+    pipeline.set_watched_files(vec![board_path.clone()], false);
+
+    let open_lookup = |pid: u32| -> ProcOpenFiles {
+        match pid {
+            5100 => ProcOpenFiles {
+                cwd: Some(workspace.clone()),
+                files: vec![ProcOpenFile {
+                    fd: 1,
+                    path: PathBuf::from("/dev/ttys001"),
+                    readable: true,
+                    writable: true,
+                }],
+            },
+            5200 => ProcOpenFiles {
+                cwd: Some(workspace.clone()),
+                files: vec![
+                    ProcOpenFile {
+                        fd: 5,
+                        path: agy_log.clone(),
+                        readable: false,
+                        writable: true,
+                    },
+                    ProcOpenFile {
+                        fd: 82,
+                        path: agy_presence.clone(),
+                        readable: true,
+                        writable: true,
+                    },
+                ],
+            },
+            5400 => ProcOpenFiles {
+                cwd: Some(workspace_b.clone()),
+                files: vec![
+                    ProcOpenFile {
+                        fd: 0,
+                        path: PathBuf::from("/dev/ttys004"),
+                        readable: true,
+                        writable: true,
+                    },
+                    ProcOpenFile {
+                        fd: 1,
+                        path: PathBuf::from("/dev/ttys004"),
+                        readable: true,
+                        writable: true,
+                    },
+                ],
+            },
+            _ => ProcOpenFiles::default(),
+        }
+    };
+
+    let proc_events = vec![
+        ProcEvent::Upsert(ObservedProcess {
+            pid: 5100,
+            ppid: Some(1),
+            exe: Some(PathBuf::from("/opt/synthetic/bin/claude")),
+            args: vec!["claude".into()],
+            cwd: Some(workspace.clone()),
+            started_at: lead_start,
+        }),
+        ProcEvent::Upsert(ObservedProcess {
+            pid: 5150,
+            ppid: Some(5100),
+            exe: Some(PathBuf::from("/bin/zsh")),
+            args: vec!["zsh".into(), "-lc".into(), "spawn-workers".into()],
+            cwd: Some(workspace.clone()),
+            started_at: lead_start + 30.0,
+        }),
+        ProcEvent::Upsert(ObservedProcess {
+            pid: 5200,
+            ppid: Some(5150),
+            exe: Some(PathBuf::from("/opt/synthetic/bin/agy")),
+            args: vec![
+                "agy".into(),
+                "--model".into(),
+                "gemini-4-neon-xhigh".into(),
+                "-p".into(),
+                "Update BOARD.md after verifying parser reader".into(),
+            ],
+            cwd: Some(workspace.clone()),
+            started_at: agy_start,
+        }),
+        ProcEvent::Upsert(ObservedProcess {
+            pid: 5300,
+            ppid: Some(5150),
+            exe: Some(PathBuf::from("/opt/synthetic/bin/codex")),
+            args: vec![
+                "codex".into(),
+                "exec".into(),
+                "-m".into(),
+                "gpt-5.4".into(),
+                "-C".into(),
+                workspace.to_string_lossy().into_owned(),
+                "Run parser bounds verification suite".into(),
+            ],
+            cwd: Some(workspace.clone()),
+            started_at: codex_start,
+        }),
+        ProcEvent::Exited {
+            pid: 5300,
+            exit: ProcExit::Failed(1),
+            at: codex_end,
+        },
+        ProcEvent::Upsert(ObservedProcess {
+            pid: 5400,
+            ppid: Some(1),
+            exe: Some(PathBuf::from("/opt/synthetic/bin/claude")),
+            args: vec!["claude".into()],
+            cwd: Some(workspace_b.clone()),
+            started_at: unlinked_start,
+        }),
+    ];
+
+    pipeline.ingest_processes(proc_events, open_lookup, fixed_now - 2.0);
+    let mid_snap = pipeline.snapshot();
+    let sub_before_done = mid_snap
+        .agents
+        .iter()
+        .find(|a| a.pid.is_none())
+        .expect("Claude subagent spawned");
+    assert_eq!(sub_before_done.state, AgentRunState::Running);
+    let stable_sub_id = sub_before_done.id.clone();
+
+    // Parent receives subagent completion tool_result + final reply; worker appends to BOARD.md at fixed_now - 0.15.
+    {
+        let mut f = OpenOptions::new().append(true).open(&claude_session).unwrap();
+        let completion = json!({
+            "type": "user",
+            "timestamp": "2026-12-08T16:02:00Z",
+            "sessionId": "ses-lead",
+            "cwd": workspace.to_string_lossy(),
+            "toolUseResult": {
+                "status": "completed",
+                "agentId": "sub42",
+                "resolvedModel": "claude-sonnet-4-6",
+                "outputFile": subagent_output.to_string_lossy()
+            },
+            "message": {
+                "role": "user",
+                "content": [{
+                    "type": "tool_result",
+                    "tool_use_id": "toolu-agent-1",
+                    "content": "Parser bounds verified cleanly."
+                }]
+            }
+        });
+        let final_reply = json!({
+            "type": "assistant",
+            "timestamp": "2026-12-08T16:04:40Z",
+            "sessionId": "ses-lead",
+            "cwd": workspace.to_string_lossy(),
+            "message": {
+                "id": "msg-lead-3",
+                "model": "claude-opus-4-6",
+                "usage": { "input_tokens": 21100, "output_tokens": 1650 },
+                "content": [{
+                    "type": "text",
+                    "text": "Subagent finished bounds audit; Gemini posted BOARD.md status while Codex failed verification."
+                }]
+            }
+        });
+        writeln!(f, "{completion}").unwrap();
+        writeln!(f, "{final_reply}").unwrap();
+    }
+    {
+        let mut f = OpenOptions::new().append(true).open(&board_path).unwrap();
+        writeln!(f, "neon-1: parser verification green").unwrap();
+    }
+
+    pipeline.poll_files_with(open_lookup, fixed_now - 0.15);
+    let snapshot = pipeline.snapshot();
+
+    // Assert exact 5-agent spawn tree, states, links, feeds, tokens, and messages.
+    assert_eq!(snapshot.agents.len(), 5);
+    #[derive(Debug, PartialEq)]
+    struct TreeRow<'a> {
+        pid: Option<u32>,
+        label: &'a str,
+        kind: AgentKind,
+        state: AgentRunState,
+        linked: bool,
+        depth: usize,
+    }
+    let tree: Vec<TreeRow<'_>> = snapshot
+        .tree_rows()
+        .into_iter()
+        .map(|(idx, depth)| {
+            let a = &snapshot.agents[idx];
+            TreeRow {
+                pid: a.pid,
+                label: a.label.as_str(),
+                kind: a.kind,
+                state: a.state,
+                linked: a.link.is_linked(),
+                depth,
+            }
+        })
+        .collect();
+    assert_eq!(
+        tree,
+        vec![
+            TreeRow { pid: Some(5100), label: "Claude", kind: AgentKind::Claude, state: AgentRunState::Running, linked: true, depth: 0 },
+            TreeRow { pid: None, label: "Claude Subagent", kind: AgentKind::Claude, state: AgentRunState::Finished, linked: true, depth: 1 },
+            TreeRow { pid: Some(5200), label: "Gemini", kind: AgentKind::Agy, state: AgentRunState::Running, linked: true, depth: 1 },
+            TreeRow { pid: Some(5300), label: "Codex", kind: AgentKind::Codex, state: AgentRunState::Died, linked: true, depth: 1 },
+            TreeRow { pid: Some(5400), label: "Claude", kind: AgentKind::Claude, state: AgentRunState::Running, linked: false, depth: 0 },
+        ]
+    );
+
+    let lead = snapshot.agents.iter().find(|a| a.pid == Some(5100)).unwrap();
+    let sub = snapshot.agents.iter().find(|a| a.pid.is_none()).unwrap();
+    let gemini = snapshot.agents.iter().find(|a| a.pid == Some(5200)).unwrap();
+    let codex_node = snapshot.agents.iter().find(|a| a.pid == Some(5300)).unwrap();
+    let unlinked = snapshot.agents.iter().find(|a| a.pid == Some(5400)).unwrap();
+
+    assert_eq!(sub.id, stable_sub_id, "subagent AgentId must remain stable across completion");
+    assert_eq!(sub.parent_id.as_ref(), Some(&lead.id));
+    assert_eq!(gemini.parent_id.as_ref(), Some(&lead.id));
+    assert_eq!(codex_node.parent_id.as_ref(), Some(&lead.id));
+    assert_eq!(unlinked.parent_id, None);
+    assert_eq!(unlinked.link, LinkState::Unlinked);
+    assert!(unlinked.feed.is_empty());
+
+    assert_eq!(lead.model.as_deref(), Some("claude-opus-4-6"));
+    assert_eq!(sub.model.as_deref(), Some("claude-sonnet-4-6"));
+    assert_eq!(gemini.model.as_deref(), Some("gemini-4-neon-xhigh"));
+    assert_eq!(codex_node.model.as_deref(), Some("gpt-5.4"));
+
+    assert!(lead.tokens.is_some_and(|t| t.total_tokens > 0));
+    assert!(sub.tokens.is_some_and(|t| t.total_tokens > 0));
+    assert!(gemini.tokens.is_some_and(|t| t.total_tokens == 32320));
+    assert!(codex_node.tokens.is_some_and(|t| t.total_tokens == 12220));
+
+    assert!(lead.feed.iter().any(|i| i.kind == FeedKind::Prompt));
+    assert!(lead.feed.iter().any(|i| i.kind == FeedKind::ToolCall && i.tool.as_deref() == Some("Agent")));
+    assert!(lead.feed.iter().any(|i| i.kind == FeedKind::ToolCall && i.tool.as_deref() == Some("Read")));
+    assert!(lead.feed.iter().any(|i| i.kind == FeedKind::Reply));
+
+    assert!(sub.feed.iter().any(|i| i.kind == FeedKind::Prompt && i.text == "Verify parser bounds"));
+    assert!(sub.feed.iter().any(|i| i.kind == FeedKind::ToolCall && i.tool.as_deref() == Some("Grep")));
+    assert!(sub.feed.iter().any(|i| i.kind == FeedKind::ToolResult && i.tool.as_deref() == Some("Grep")));
+    assert!(sub.feed.iter().any(|i| i.kind == FeedKind::Reply));
+
+    assert!(gemini.feed.iter().any(|i| i.kind == FeedKind::Prompt));
+    assert!(gemini.feed.iter().any(|i| i.kind == FeedKind::ToolCall && i.tool.as_deref() == Some("write_file")));
+    assert!(gemini.feed.iter().any(|i| i.kind == FeedKind::ToolResult && i.tool.as_deref() == Some("write_file")));
+    assert!(gemini.feed.iter().any(|i| i.kind == FeedKind::Reply));
+
+    assert!(codex_node.feed.iter().any(|i| i.kind == FeedKind::Prompt));
+    assert!(codex_node.feed.iter().any(|i| i.kind == FeedKind::ToolCall && i.tool.as_deref() == Some("exec")));
+    assert!(codex_node.feed.iter().any(|i| i.kind == FeedKind::ToolResult && i.is_error));
+
+    let spawn_targets: Vec<&astrolabe_engines::agents::AgentId> = snapshot
+        .messages
+        .iter()
+        .filter(|m| m.kind == MessageKind::SpawnPrompt && m.from == lead.id)
+        .map(|m| &m.to)
+        .collect();
+    assert!(spawn_targets.contains(&&sub.id));
+    assert!(spawn_targets.contains(&&gemini.id));
+    assert!(spawn_targets.contains(&&codex_node.id));
+
+    let coord_msg = snapshot
+        .messages
+        .iter()
+        .find(|m| matches!(m.kind, MessageKind::CoordinationFile { .. }))
+        .expect("coordination file message from Gemini to Claude");
+    assert_eq!(coord_msg.from, gemini.id);
+    assert_eq!(coord_msg.to, lead.id);
+    assert_eq!(coord_msg.text, "neon-1: parser verification green");
+    assert!((fixed_now - coord_msg.at - 0.15).abs() < 1e-6);
+
+    let mut shared = demo_data_at(fixed_now);
+    shared.activity = snapshot.clone();
+
+    let tree_labels = [
+        "Claude 5100: Running",
+        "Claude Subagent: Finished",
+        "Gemini 5200: Running",
+        "Codex 5300: Died",
+        "Claude 5400: Running",
+    ];
+
+    // Mount AstrolabeApp with Engine::fixed(shared) at fixed_now and verify UI interactions.
+    {
+        let shared_ui = shared.clone();
+        let mut h = Harness::builder()
+            .with_size(vec2(1440.0, 900.0))
+            .with_pixels_per_point(1.0)
+            .build_eframe(move |cc| {
+                let repos = ReposPanel::demo(&cc.egui_ctx);
+                let agents = AgentsPanel::with_engine(&cc.egui_ctx, Engine::fixed(shared_ui), true, Some(fixed_now));
+                AstrolabeApp::with_panels(cc, Panel::Agents, repos, agents)
+            });
+        h.run_steps(3);
+
+        h.get_by_label("Activity").click();
+        h.run_steps(3);
+        assert_eq!(h.state().agents.focused_pane, AgentsPane::Activity);
+
+        for label in tree_labels {
+            h.get_by_label(label);
+        }
+        h.get_by_label("Message: Gemini → Claude · Watched File");
+
+        // Click each agent and verify its Live Feed content.
+        h.get_by_label("Claude 5100: Running").click();
+        h.run_steps(2);
+        h.get_by_label("Prompt: Coordinate parser bounds audit, board update, and test verification.");
+        h.get_by_label("Tool Call Agent: Claude Subagent");
+        h.get_by_label("Tool Call Read: scratch/BOARD.md");
+        h.get_by_label(
+            "Reply: Subagent finished bounds audit; Gemini posted BOARD.md status while Codex failed verification.",
+        );
+
+        h.get_by_label("Claude Subagent: Finished").click();
+        h.run_steps(2);
+        h.get_by_label("Prompt: Verify parser bounds");
+        h.get_by_label("Tool Call Grep: crates/parser/src");
+        h.get_by_label("Result Grep: 0 unchecked slice splits found");
+        h.get_by_label("Reply: All parser slice bounds are checked before indexing.");
+
+        h.get_by_label("Gemini 5200: Running").click();
+        h.run_steps(2);
+        h.get_by_label("Prompt: Update BOARD.md after verifying parser reader");
+        h.get_by_label(&format!("Tool Call write_file: {}", board_path.display()));
+        h.get_by_label("Result write_file: Appended status entry to BOARD.md");
+        h.get_by_label("Reply: Status posted to BOARD.md.");
+
+        h.get_by_label("Codex 5300: Died").click();
+        h.run_steps(2);
+        h.get_by_label("Prompt: Run parser bounds verification suite");
+        h.get_by_label("Tool Call exec: cargo test -p parser-core");
+        h.get_by_label("Result exec: exit code 1: bounds assertion failed on empty slice");
+
+        h.get_by_label("Claude 5400: Running").click();
+        h.run_steps(2);
+        h.get_by_label("Session Unlinked");
+
+        // Test Watched Files modal add/remove interaction.
+        h.get_by_label("Watched Files").click();
+        h.run_steps(3);
+        assert!(h.state().agents.watched_files_open);
+        h.get_by_label(&agent_paths::tilde(&board_path));
+
+        let extra_watch = workspace.join("scratch/NOTES.md");
+        h.state_mut().agents.watched_file_input = extra_watch.to_string_lossy().into_owned();
+        h.run_steps(1);
+        h.get_by_role_and_label(Role::Button, "Add File").click();
+        h.run_steps(2);
+        assert_eq!(h.state().agents.shared.activity.watched_files.len(), 2);
+        assert!(h.state().agents.watched_file_input.is_empty());
+
+        h.query_all_by_role_and_label(Role::Button, "Remove")
+            .nth(1)
+            .expect("second remove button")
+            .click();
+        h.run_steps(2);
+        assert_eq!(h.state().agents.shared.activity.watched_files, vec![board_path.clone()]);
+
+        h.get_by_role_and_label(Role::Button, "Close").click();
+        h.run_steps(2);
+        assert!(!h.state().agents.watched_files_open);
+    }
+
+    // Verify layout non-overlap across (1180, 640), (1440, 900), and (2560, 1440).
+    for (w, h_px) in [(1180.0, 640.0), (1440.0, 900.0), (2560.0, 1440.0)] {
+        let shared_layout = shared.clone();
+        let mut h = Harness::builder()
+            .with_size(vec2(w, h_px))
+            .with_pixels_per_point(1.0)
+            .build_eframe(move |cc| {
+                let repos = ReposPanel::demo(&cc.egui_ctx);
+                let agents =
+                    AgentsPanel::with_engine(&cc.egui_ctx, Engine::fixed(shared_layout), true, Some(fixed_now));
+                AstrolabeApp::with_panels(cc, Panel::Agents, repos, agents)
+            });
+        h.run_steps(3);
+        h.get_by_label("Activity").click();
+        h.run_steps(3);
+
+        let tree_head = h.get_by_label("Spawn Tree").rect();
+        let flow_head = h.get_by_label("Message Flow").rect();
+        let feed_head = h.get_by_label("Live Feed").rect();
+        assert!(
+            tree_head.max.x <= flow_head.min.x + 1.0,
+            "{w}x{h_px}: Spawn Tree overlaps Message Flow"
+        );
+        assert!(
+            flow_head.max.x <= feed_head.min.x + 1.0,
+            "{w}x{h_px}: Message Flow overlaps Live Feed"
+        );
+
+        let mut prev_bottom = tree_head.max.y;
+        for label in tree_labels {
+            let r = h.get_by_label(label).rect();
+            assert!(r.min.y >= prev_bottom - 1.0, "{w}x{h_px}: tree row overlap on {label}");
+            assert!(
+                r.min.x >= tree_head.min.x - 1.0 && r.max.x <= tree_head.max.x + 1.0,
+                "{w}x{h_px}: tree row escapes pane on {label}"
+            );
+            prev_bottom = r.max.y;
+        }
+
+        let graph_rects: Vec<egui::Rect> = tree_labels
+            .iter()
+            .map(|label| h.get_by_label(&format!("Graph node: {label}")).rect())
+            .collect();
+        for (i, r) in graph_rects.iter().enumerate() {
+            assert!(
+                r.min.x >= flow_head.min.x - 1.0 && r.max.x <= flow_head.max.x + 1.0,
+                "{w}x{h_px}: graph node {i} escapes flow pane"
+            );
+            for (j, other) in graph_rects.iter().enumerate().skip(i + 1) {
+                assert!(!r.intersects(*other), "{w}x{h_px}: graph node {i} overlaps {j}");
+            }
+        }
+    }
+
+    // Render headless wgpu offscreen PNG snapshot to docs/assets/agent-activity.png (respecting ASTROLABE_CAPTURE_DIR).
+    // Normalize the temporary test mount prefix to `/demo` so the saved documentation PNG never contains host paths.
+    let root_str = root.to_string_lossy().into_owned();
+    let sanitize_str = |s: &str| -> String {
+        s.replace(&encoded_ws, "-demo-workspace-sextant-parser")
+            .replace(&root_str, "/demo")
+    };
+    let sanitize_path = |p: &Path| -> PathBuf { PathBuf::from(sanitize_str(&p.to_string_lossy())) };
+    let mut shared_png = shared.clone();
+    for node in &mut shared_png.activity.agents {
+        if let Some(cwd) = &mut node.cwd {
+            *cwd = sanitize_path(cwd);
+        }
+        if let LinkState::Linked { path, .. } = &mut node.link {
+            *path = sanitize_path(path);
+        }
+        for item in &mut node.feed {
+            item.text = sanitize_str(&item.text);
+        }
+    }
+    for msg in &mut shared_png.activity.messages {
+        if let MessageKind::CoordinationFile { path } = &mut msg.kind {
+            *path = sanitize_path(path);
+        }
+        msg.text = sanitize_str(&msg.text);
+    }
+    for watched in &mut shared_png.activity.watched_files {
+        *watched = sanitize_path(watched);
+    }
+    for node in &shared_png.activity.agents {
+        if let Some(cwd) = &node.cwd {
+            assert!(!cwd.to_string_lossy().contains(&root_str));
+        }
+        if let Some(path) = node.link.path() {
+            assert!(!path.to_string_lossy().contains(&root_str));
+        }
+    }
+
+    let cfg = CaptureConfig {
+        size: vec2(1440.0, 900.0),
+        pixels_per_point: 2.0,
+        steps: 5,
+    };
+    let capture_dir = std::env::var_os("ASTROLABE_CAPTURE_DIR").map(PathBuf::from);
+    let out_dir = capture_dir.unwrap_or_else(|| repo_root().join("docs").join("assets"));
+    let activity_png = out_dir.join("agent-activity.png");
+    let out = render_eframe_png(&activity_png, &cfg, move |cc| {
+        let repos = ReposPanel::demo(&cc.egui_ctx);
+        let mut agents = AgentsPanel::with_engine(&cc.egui_ctx, Engine::fixed(shared_png), true, Some(fixed_now));
+        agents.focused_pane = AgentsPane::Activity;
+        AstrolabeApp::with_panels(cc, Panel::Agents, repos, agents)
+    })
+    .expect("offscreen wgpu render for agent-activity.png");
+    assert_eq!((out.width, out.height), (2880, 1800));
+
+    let meta = std::fs::metadata(&activity_png).expect("rendered agent-activity.png metadata");
+    assert!(meta.len() > 0, "rendered agent-activity.png must be non-empty");
+    let decoded = image::open(&activity_png).expect("decode rendered agent-activity.png");
+    assert_eq!(decoded.color(), image::ColorType::Rgba8);
+    assert_eq!((decoded.width(), decoded.height()), (2880, 1800));
+    let rgba = decoded.to_rgba8();
+    assert!(
+        rgba.pixels().any(|p| p.0[3] > 0 && (p.0[0] != 0 || p.0[1] != 0 || p.0[2] != 0)),
+        "rendered agent-activity.png must contain non-blank RGBA pixels"
+    );
+}

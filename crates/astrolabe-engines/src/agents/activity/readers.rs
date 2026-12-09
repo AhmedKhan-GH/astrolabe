@@ -135,6 +135,8 @@ struct AgyToolStep {
 struct AgyState {
     tool_steps: HashMap<i64, AgyToolStep>,
     user_steps: HashSet<i64>,
+    response_deltas: HashMap<i64, String>,
+    step_usage: HashMap<i64, TokenUsage>,
     next_anon_step: i64,
     last_prompt: Option<String>,
     last_reply: Option<String>,
@@ -548,11 +550,33 @@ impl TranscriptReader {
                         }
                     }
                     "agent_response" => {
+                        let key = step_index.unwrap_or_else(|| {
+                            self.agy.next_anon_step -= 1;
+                            self.agy.next_anon_step
+                        });
                         if let Some(usage) = step.get("usage").and_then(parse_token_usage) {
-                            delta.tokens = Some(usage);
+                            self.agy.step_usage.insert(key, usage);
+                            let mut sum = TokenUsage::default();
+                            for u in self.agy.step_usage.values() {
+                                sum.input_tokens = sum.input_tokens.saturating_add(u.input_tokens);
+                                sum.output_tokens = sum.output_tokens.saturating_add(u.output_tokens);
+                                sum.total_tokens = sum.total_tokens.saturating_add(u.total_tokens);
+                            }
+                            delta.tokens = Some(sum);
                         }
+                        if let Some(chunk) = str_field(step, "text_delta") {
+                            self.agy.response_deltas.entry(key).or_default().push_str(chunk);
+                        }
+                        let state = str_field(step, "state")
+                            .or_else(|| str_field(step, "status"))
+                            .unwrap_or("");
                         if let Some(text) = str_field(step, "text").or_else(|| str_field(step, "response")) {
+                            self.agy.response_deltas.remove(&key);
                             self.emit_agy_reply(at, text, delta);
+                        } else if state.eq_ignore_ascii_case("DONE")
+                            && let Some(assembled) = self.agy.response_deltas.remove(&key)
+                        {
+                            self.emit_agy_reply(at, &assembled, delta);
                         }
                     }
                     _ => {}
@@ -1523,5 +1547,29 @@ mod tests {
         assert_eq!(cld.file_touches[0].access, FileAccess::Write);
         assert_eq!(cld.command_texts.len(), 1);
         assert_eq!(cld.command_texts[0].1, "cat STATUS.md");
+    }
+
+    #[test]
+    fn agy_reader_accumulates_streaming_text_deltas_and_multi_step_token_usage() {
+        let lines: Vec<String> = vec![
+            r#"{"event":"step_update","step_update":{"step_index":1,"state":"ACTIVE","step_type":"agent_response","text_delta":"First part, "}}"#.into(),
+            r#"{"event":"step_update","step_update":{"step_index":1,"state":"DONE","step_type":"agent_response","text_delta":"second part.","usage":{"input_tokens":100,"output_tokens":30,"total_tokens":130}}}"#.into(),
+            r#"{"event":"step_update","step_update":{"step_index":2,"state":"DONE","step_type":"agent_response","text_delta":"Next turn reply.","usage":{"input_tokens":200,"output_tokens":50,"total_tokens":250}}}"#.into(),
+        ];
+        let mut reader = TranscriptReader::new(AgentKind::Agy);
+        let delta = reader.parse_lines(&lines, 10.0);
+        assert_eq!(delta.items.len(), 2);
+        assert_eq!(delta.items[0].kind, FeedKind::Reply);
+        assert_eq!(delta.items[0].text, "First part, second part.");
+        assert_eq!(delta.items[1].kind, FeedKind::Reply);
+        assert_eq!(delta.items[1].text, "Next turn reply.");
+        assert_eq!(
+            delta.tokens,
+            Some(TokenUsage {
+                input_tokens: 300,
+                output_tokens: 80,
+                total_tokens: 380,
+            })
+        );
     }
 }

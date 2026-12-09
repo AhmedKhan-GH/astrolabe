@@ -356,6 +356,10 @@ impl Engine {
             })
         };
 
+        let activity_env = super::activity::ActivityEnv::real(&config.home, &config.probe);
+        let activity_handle =
+            super::activity::ActivityTracker::start(activity_env, shared.clone(), notify.clone());
+
         spawn_command_thread(
             rx,
             shared.clone(),
@@ -363,6 +367,7 @@ impl Engine {
             pause,
             agents_waker,
             Some(ollama_waker),
+            Some(activity_handle),
             provider_wakers,
             keys,
             launcher,
@@ -393,6 +398,7 @@ fn spawn_command_thread(
     pause: Arc<Mutex<PauseState>>,
     agents_waker: Sender<Wake>,
     ollama_waker: Option<Sender<Wake>>,
+    activity_handle: Option<super::activity::ActivityHandle>,
     provider_wakers: BTreeMap<Provider, Sender<Wake>>,
     keys: BTreeMap<Provider, Arc<Mutex<keychain::CachedKey>>>,
     launcher: TerminalLauncher,
@@ -406,6 +412,9 @@ fn spawn_command_thread(
                         let _ = agents_waker.send(Wake::Normal);
                         if let Some(w) = &ollama_waker {
                             let _ = w.send(Wake::Normal);
+                        }
+                        if let Some(activity) = &activity_handle {
+                            activity.refresh_now();
                         }
                         let mut p = pause.lock().unwrap();
                         for (&provider, w) in &provider_wakers {
@@ -505,7 +514,10 @@ fn spawn_command_thread(
                         }
                     }
                     Cmd::SetWatchedFiles(files) => {
-                        shared.lock().unwrap().activity.watched_files = files;
+                        shared.lock().unwrap().activity.watched_files = files.clone();
+                        if let Some(activity) = &activity_handle {
+                            activity.set_watched_files(files);
+                        }
                     }
                 }
                 notify();
@@ -722,6 +734,7 @@ mod tests {
             notify,
             pause,
             agents_waker,
+            None,
             None,
             provider_wakers,
             BTreeMap::new(),
