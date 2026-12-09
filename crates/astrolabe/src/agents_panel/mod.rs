@@ -2,6 +2,7 @@
 //! memory sparkline, status bar telemetry, and Keychain API key Settings modal.
 
 mod accounts;
+mod activity;
 mod limits;
 mod ollama;
 
@@ -11,7 +12,8 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::Duration;
 
 use astrolabe_engines::agents::{
-    self, AccountState, Cmd, Config, Engine, Provider, Shared, Status, UsageLevel, keychain, limits::xiaomi, paths,
+    self, AccountState, AgentId, Cmd, Config, Engine, Provider, Shared, Status, UsageLevel, keychain, limits::xiaomi,
+    paths,
 };
 use astrolabe_kit::{
     IconKind, Pane, SidebarItem, SidebarSection, StatusTone, color, font_size, primary_button, split_horizontal,
@@ -33,6 +35,7 @@ pub enum AgentsPane {
     Limits,
     Accounts,
     Ollama,
+    Activity,
 }
 
 #[derive(Clone, Debug)]
@@ -44,6 +47,10 @@ pub enum Click {
     ForgetKey,
     FocusPane(AgentsPane),
     SignIn(Provider),
+    SelectAgent(AgentId),
+    WatchedFiles(bool),
+    AddWatchedFile,
+    RemoveWatchedFile(PathBuf),
 }
 
 pub struct AgentsPanel {
@@ -57,6 +64,9 @@ pub struct AgentsPanel {
     pub(crate) key_input: String,
     pub(crate) key_provider: Provider,
     pub(crate) xiaomi_region: xiaomi::Region,
+    pub(crate) selected_agent: Option<AgentId>,
+    pub(crate) watched_files_open: bool,
+    pub(crate) watched_file_input: String,
     pub(crate) logos: HashMap<&'static str, egui::TextureHandle>,
     pub(crate) icons: HashMap<PathBuf, egui::TextureHandle>,
     icon_tx: Sender<(PathBuf, egui::ColorImage)>,
@@ -98,6 +108,9 @@ impl AgentsPanel {
             key_input: String::new(),
             key_provider: Provider::Glm,
             xiaomi_region: xiaomi::Region::China,
+            selected_agent: None,
+            watched_files_open: false,
+            watched_file_input: String::new(),
             logos,
             icons: HashMap::new(),
             icon_tx,
@@ -118,7 +131,11 @@ impl AgentsPanel {
         self.shared = self.engine.snapshot();
         if !self.demo {
             self.load_icons(ctx);
-            ctx.request_repaint_after(Duration::from_secs(20));
+            if self.focused_pane == AgentsPane::Activity && self.shared.activity.running_count() > 0 {
+                ctx.request_repaint_after(Duration::from_secs(1));
+            } else {
+                ctx.request_repaint_after(Duration::from_secs(20));
+            }
         }
     }
 
@@ -132,6 +149,9 @@ impl AgentsPanel {
                 }
                 Click::Settings(open) => {
                     self.settings_open = open;
+                    if open {
+                        self.watched_files_open = false;
+                    }
                     self.key_input.clear();
                 }
                 Click::KeyProvider(provider) => {
@@ -166,6 +186,9 @@ impl AgentsPanel {
                 }
                 Click::FocusPane(pane) => {
                     self.focused_pane = pane;
+                    if pane != AgentsPane::Activity {
+                        self.watched_files_open = false;
+                    }
                 }
                 Click::SignIn(provider) => {
                     if self.demo {
@@ -174,12 +197,55 @@ impl AgentsPanel {
                         self.engine.send(Cmd::SignIn(provider));
                     }
                 }
+                Click::SelectAgent(id) => {
+                    self.selected_agent = Some(id);
+                }
+                Click::WatchedFiles(open) => {
+                    self.watched_files_open = open;
+                    if open {
+                        self.settings_open = false;
+                    }
+                    self.watched_file_input.clear();
+                }
+                Click::AddWatchedFile => {
+                    let raw = std::mem::take(&mut self.watched_file_input);
+                    let trimmed = raw.trim();
+                    if !trimmed.is_empty() {
+                        let path = paths::expand_tilde(trimmed, &paths::home());
+                        if self.demo {
+                            let mut s = self.engine.shared.lock().unwrap();
+                            if !s.activity.watched_files.contains(&path) {
+                                s.activity.watched_files.push(path);
+                            }
+                            self.shared = s.clone();
+                        } else {
+                            let mut next = self.shared.activity.watched_files.clone();
+                            if !next.contains(&path) {
+                                next.push(path);
+                            }
+                            self.shared.activity.watched_files = next.clone();
+                            self.engine.send(Cmd::SetWatchedFiles(next));
+                        }
+                    }
+                }
+                Click::RemoveWatchedFile(path) => {
+                    if self.demo {
+                        let mut s = self.engine.shared.lock().unwrap();
+                        s.activity.watched_files.retain(|p| p != &path);
+                        self.shared = s.clone();
+                    } else {
+                        let mut next = self.shared.activity.watched_files.clone();
+                        next.retain(|p| p != &path);
+                        self.shared.activity.watched_files = next.clone();
+                        self.engine.send(Cmd::SetWatchedFiles(next));
+                    }
+                }
             }
         }
     }
 
     pub fn keyboard(&mut self, ctx: &egui::Context, clicks: &mut Vec<Click>) {
-        if self.settings_open {
+        if self.settings_open || self.watched_files_open {
             return;
         }
         let shortcut = |m: Modifiers, k: K| ctx.input_mut(|i| i.consume_shortcut(&KeyboardShortcut::new(m, k)));
@@ -187,9 +253,21 @@ impl AgentsPanel {
             (K::Num1, AgentsPane::Limits),
             (K::Num2, AgentsPane::Accounts),
             (K::Num3, AgentsPane::Ollama),
+            (K::Num4, AgentsPane::Activity),
         ] {
             if shortcut(Modifiers::COMMAND, key) {
                 clicks.push(Click::FocusPane(pane));
+            }
+        }
+        if self.focused_pane == AgentsPane::Activity && !ctx.egui_wants_keyboard_input() {
+            if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, K::ArrowDown))
+                && let Some(id) = self.step_activity_selection(1)
+            {
+                clicks.push(Click::SelectAgent(id));
+            } else if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, K::ArrowUp))
+                && let Some(id) = self.step_activity_selection(-1)
+            {
+                clicks.push(Click::SelectAgent(id));
             }
         }
     }
@@ -199,6 +277,7 @@ impl AgentsPanel {
         let summary = agents::summarize_limits(&self.shared.limits, self.now());
         let signed_in_count =
             self.shared.account_rows().iter().filter(|row| row.state == AccountState::SignedIn).count();
+        let no_modal = !self.settings_open && !self.watched_files_open;
         vec![
             SidebarSection {
                 title: "Sections",
@@ -206,15 +285,19 @@ impl AgentsPanel {
                     SidebarItem::new("agents:limits", "Account Limits")
                         .icon(IconKind::Layers)
                         .count(summary.ok)
-                        .active(self.focused_pane == AgentsPane::Limits && !self.settings_open),
+                        .active(self.focused_pane == AgentsPane::Limits && no_modal),
                     SidebarItem::new("agents:accounts", "Accounts")
                         .icon(IconKind::Grid)
                         .count(signed_in_count)
-                        .active(self.focused_pane == AgentsPane::Accounts && !self.settings_open),
+                        .active(self.focused_pane == AgentsPane::Accounts && no_modal),
                     SidebarItem::new("agents:ollama", "Ollama Models")
                         .icon(IconKind::Pulse)
                         .count(self.shared.ollama.installed)
-                        .active(self.focused_pane == AgentsPane::Ollama && !self.settings_open),
+                        .active(self.focused_pane == AgentsPane::Ollama && no_modal),
+                    SidebarItem::new("agents:activity", "Activity")
+                        .icon(IconKind::Cpu)
+                        .count(self.shared.activity.agents.len())
+                        .active(self.focused_pane == AgentsPane::Activity && no_modal),
                 ],
             },
             SidebarSection {
@@ -234,14 +317,22 @@ impl AgentsPanel {
             "agents:limits" => {
                 self.focused_pane = AgentsPane::Limits;
                 self.settings_open = false;
+                self.watched_files_open = false;
             }
             "agents:accounts" => {
                 self.focused_pane = AgentsPane::Accounts;
                 self.settings_open = false;
+                self.watched_files_open = false;
             }
             "agents:ollama" => {
                 self.focused_pane = AgentsPane::Ollama;
                 self.settings_open = false;
+                self.watched_files_open = false;
+            }
+            "agents:activity" => {
+                self.focused_pane = AgentsPane::Activity;
+                self.settings_open = false;
+                self.watched_files_open = false;
             }
             "agents:keys" => {
                 self.apply(vec![Click::Settings(true)]);
@@ -256,63 +347,80 @@ impl AgentsPanel {
         if resp.clicked() {
             clicks.push(Click::CheckNow);
         }
+        if self.focused_pane == AgentsPane::Activity {
+            let count = self.shared.activity.watched_files.len();
+            let watched = widgets::toggle_button(ui, "Watched Files", self.watched_files_open)
+                .on_hover_text(format!("Watched Files: {count}"));
+            if watched.clicked() {
+                clicks.push(Click::WatchedFiles(!self.watched_files_open));
+            }
+        }
     }
 
     pub fn show_workspace(&mut self, ui: &mut Ui, workspace: Rect, clicks: &mut Vec<Click>) {
-        let t = self.now();
-        let (top_rect, ollama_rect) = split_vertical(workspace, 0.715, 280.0, 224.0);
-        let (limits_rect, accounts_rect) = split_horizontal(top_rect, 0.61, 460.0, 390.0);
-
-        let list = self.shared.limit_list();
-        let read = list.iter().filter(|l| l.status == Status::Ok).count();
-        let limits_meta = format!("{read} OF {}", list.len());
-        let limits_resp = Pane::new("agents_limits", "Account Limits", self.focused_pane == AgentsPane::Limits)
-            .meta(&limits_meta)
-            .shortcut("⌘1")
-            .padding(0.0)
-            .show(ui, limits_rect, |ui| {
-                self.limits_body(ui, t);
-            });
-        if limits_resp.header.clicked() {
-            clicks.push(Click::FocusPane(AgentsPane::Limits));
-        }
-
-        let signed_in = self.shared.account_rows().iter().filter(|row| row.state == AccountState::SignedIn).count();
-        let accounts_meta = format!("{signed_in} SIGNED IN");
-        let accounts_resp = Pane::new("agents_accounts", "Accounts", self.focused_pane == AgentsPane::Accounts)
-            .meta(&accounts_meta)
-            .shortcut("⌘2")
-            .left_rule(true)
-            .padding(0.0)
-            .show(ui, accounts_rect, |ui| {
-                self.accounts_body(ui, t, clicks);
-            });
-        if accounts_resp.header.clicked() {
-            clicks.push(Click::FocusPane(AgentsPane::Accounts));
-        }
-
-        let ollama_meta = if self.shared.ollama.status == Status::Ok {
-            format!("{} MODELS · {} LOADED", self.shared.ollama.installed, self.shared.ollama.loaded.len())
+        if self.focused_pane == AgentsPane::Activity {
+            self.show_activity_workspace(ui, workspace, clicks);
         } else {
-            String::new()
-        };
-        let mut ollama_pane = Pane::new("agents_ollama", "Ollama", self.focused_pane == AgentsPane::Ollama)
-            .shortcut("⌘3")
-            .top_rule(true)
-            .padding(0.0);
-        if !ollama_meta.is_empty() {
-            ollama_pane = ollama_pane.meta(&ollama_meta);
-        }
-        let ollama_resp = ollama_pane.show(ui, ollama_rect, |ui| {
-            self.ollama_body(ui, t);
-        });
-        if ollama_resp.header.clicked() {
-            clicks.push(Click::FocusPane(AgentsPane::Ollama));
+            let t = self.now();
+            let (top_rect, ollama_rect) = split_vertical(workspace, 0.715, 280.0, 224.0);
+            let (limits_rect, accounts_rect) = split_horizontal(top_rect, 0.61, 460.0, 390.0);
+
+            let list = self.shared.limit_list();
+            let read = list.iter().filter(|l| l.status == Status::Ok).count();
+            let limits_meta = format!("{read} OF {}", list.len());
+            let limits_resp = Pane::new("agents_limits", "Account Limits", self.focused_pane == AgentsPane::Limits)
+                .meta(&limits_meta)
+                .shortcut("⌘1")
+                .padding(0.0)
+                .show(ui, limits_rect, |ui| {
+                    self.limits_body(ui, t);
+                });
+            if limits_resp.header.clicked() {
+                clicks.push(Click::FocusPane(AgentsPane::Limits));
+            }
+
+            let signed_in =
+                self.shared.account_rows().iter().filter(|row| row.state == AccountState::SignedIn).count();
+            let accounts_meta = format!("{signed_in} SIGNED IN");
+            let accounts_resp = Pane::new("agents_accounts", "Accounts", self.focused_pane == AgentsPane::Accounts)
+                .meta(&accounts_meta)
+                .shortcut("⌘2")
+                .left_rule(true)
+                .padding(0.0)
+                .show(ui, accounts_rect, |ui| {
+                    self.accounts_body(ui, t, clicks);
+                });
+            if accounts_resp.header.clicked() {
+                clicks.push(Click::FocusPane(AgentsPane::Accounts));
+            }
+
+            let ollama_meta = if self.shared.ollama.status == Status::Ok {
+                format!("{} MODELS · {} LOADED", self.shared.ollama.installed, self.shared.ollama.loaded.len())
+            } else {
+                String::new()
+            };
+            let mut ollama_pane = Pane::new("agents_ollama", "Ollama", self.focused_pane == AgentsPane::Ollama)
+                .shortcut("⌘3")
+                .top_rule(true)
+                .padding(0.0);
+            if !ollama_meta.is_empty() {
+                ollama_pane = ollama_pane.meta(&ollama_meta);
+            }
+            let ollama_resp = ollama_pane.show(ui, ollama_rect, |ui| {
+                self.ollama_body(ui, t);
+            });
+            if ollama_resp.header.clicked() {
+                clicks.push(Click::FocusPane(AgentsPane::Ollama));
+            }
         }
 
         if self.settings_open {
             let ctx = ui.ctx().clone();
             self.settings_dialog(&ctx, clicks);
+        }
+        if self.watched_files_open {
+            let ctx = ui.ctx().clone();
+            self.watched_files_dialog(&ctx, clicks);
         }
     }
 
