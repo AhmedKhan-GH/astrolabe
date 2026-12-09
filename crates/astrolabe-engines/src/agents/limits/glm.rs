@@ -13,10 +13,20 @@ pub const QUOTA_URL: &str = "https://api.z.ai/api/monitor/usage/quota/limit";
 const BALANCE_URL: &str = "https://zcode.z.ai/api/v1/zcode-plan/billing/balance";
 
 pub fn check(home: &Path, key: Option<&str>, credentials: &mut zcode::Credentials) -> Limit {
+    check_with(home, key, credentials, zcode::Credentials::auth, request)
+}
+
+fn check_with(
+    home: &Path,
+    key: Option<&str>,
+    credentials: &mut zcode::Credentials,
+    read_auth: impl FnOnce(&mut zcode::Credentials, &Path) -> Result<Option<zcode::Auth>, &'static str>,
+    mut send: impl FnMut(&str, &str) -> Result<Value, Limit>,
+) -> Limit {
     if let Some(key) = key.filter(|k| !k.trim().is_empty()) {
-        return request(QUOTA_URL, key.trim()).map(|v| parse(&v)).unwrap_or_else(|l| l);
+        return send(QUOTA_URL, key.trim()).map(|v| parse(&v)).unwrap_or_else(|l| l);
     }
-    let auth = match credentials.auth(home) {
+    let auth = match read_auth(credentials, home) {
         Ok(Some(auth)) => auth,
         Ok(None) => {
             return Limit::new(Provider::Glm, Status::Setup, "Sign in to ZCode, or add a Coding Plan key in Settings");
@@ -25,7 +35,7 @@ pub fn check(home: &Path, key: Option<&str>, credentials: &mut zcode::Credential
     };
     let mut quota = Limit::new(Provider::Glm, Status::Unavailable, "ZCode is signed in; no quota reported");
     if !auth.access.trim().is_empty() {
-        quota = request(QUOTA_URL, &bearer(&auth.access)).map(|v| parse(&v)).unwrap_or_else(|l| l);
+        quota = send(QUOTA_URL, &bearer(&auth.access)).map(|v| parse(&v)).unwrap_or_else(|l| l);
         if quota.status == Status::Ok {
             quota.detail = "From Z.ai using your ZCode sign-in".into();
             return quota;
@@ -33,9 +43,8 @@ pub fn check(home: &Path, key: Option<&str>, credentials: &mut zcode::Credential
     }
     if !auth.jwt.trim().is_empty() {
         // ZCode Start plans have a separate credit/token balance from Coding Plans.
-        let balance = request(&balance_url(home), &bearer(&auth.jwt))
-            .map(|v| parse_balance(&v, now()))
-            .unwrap_or_else(|l| l);
+        let balance =
+            send(&balance_url(home), &bearer(&auth.jwt)).map(|v| parse_balance(&v, now())).unwrap_or_else(|l| l);
         if balance.status == Status::Ok || auth.access.trim().is_empty() {
             return balance;
         }
@@ -82,7 +91,9 @@ fn request(url: &str, authorization: &str) -> Result<Value, Limit> {
     let resp = agent.get(url).header("Authorization", authorization).header("Accept", "application/json").call();
     let mut resp = match resp {
         Ok(r) => r,
-        Err(_) => return Err(Limit::new(Provider::Glm, Status::Unavailable, "Z.ai could not be reached")),
+        Err(_) => {
+            return Err(Limit::new(Provider::Glm, Status::Unavailable, "Z.ai could not be reached"));
+        }
     };
     let status = resp.status().as_u16();
     if status == 401 || status == 403 {
@@ -133,7 +144,9 @@ pub fn parse(body: &Value) -> Limit {
             (Some(cur), Some(total)) if total > 0.0 => Some(100.0 * cur / total),
             _ => None,
         });
-        let Some(pct) = pct.filter(|v| v.is_finite()) else { continue };
+        let Some(pct) = pct.filter(|v| v.is_finite()) else {
+            continue;
+        };
         let n = num("number").unwrap_or(1.0) as u64;
         let (unit, order) = match item.get("unit").and_then(Value::as_i64) {
             Some(3) => ("hour", 0),
@@ -183,7 +196,9 @@ fn parse_balance(body: &Value, now: f64) -> Limit {
         return missing();
     }
     let now = body.pointer("/data/server_time").and_then(number).filter(|v| *v > 0.0).unwrap_or(now);
-    let Some(balances) = body.pointer("/data/balances").and_then(Value::as_array) else { return missing() };
+    let Some(balances) = body.pointer("/data/balances").and_then(Value::as_array) else {
+        return missing();
+    };
     let plans = body.pointer("/data/plans").and_then(Value::as_array);
     let mut windows = Vec::new();
     for b in balances {
@@ -212,8 +227,12 @@ fn parse_balance(body: &Value, now: f64) -> Limit {
         }) {
             continue;
         }
-        let Some(total) = num("total_units").filter(|v| *v > 0.0) else { continue };
-        let Some(used) = num("used_units").or_else(|| num("remaining_units").map(|v| total - v)) else { continue };
+        let Some(total) = num("total_units").filter(|v| *v > 0.0) else {
+            continue;
+        };
+        let Some(used) = num("used_units").or_else(|| num("remaining_units").map(|v| total - v)) else {
+            continue;
+        };
         let pct = (100.0 * used / total).clamp(0.0, 100.0);
         if !pct.is_finite() {
             continue;
@@ -298,5 +317,97 @@ mod tests {
         assert_eq!(l.windows[1].used_pct, 40.0);
         assert!(l.windows.iter().all(|w| w.resets_at.is_none()));
         assert_eq!(parse_balance(&json!({"code":0,"data":{"balances":[]}}), 1000.0).status, Status::Unavailable);
+    }
+
+    #[test]
+    fn second_limits_refresh_does_not_touch_keychain_and_settings_key_takes_precedence() {
+        let home = tempfile::tempdir().unwrap();
+        let key = [7u8; 32];
+        zcode::write_encrypted_fixture(home.path(), "zcode-session-token", &key);
+        let mut credentials = zcode::Credentials::default();
+        let quota_ok = || {
+            Ok(json!({
+                "code": 200,
+                "success": true,
+                "data": {
+                    "level": "pro",
+                    "limits": [
+                        { "type": "TOKENS_LIMIT", "unit": 3, "number": 5, "percentage": 20.0 }
+                    ]
+                }
+            }))
+        };
+
+        // 1. When a Z.ai Coding Plan key is set in Settings, ZCode's encrypted sign-in and Keychain are untouched.
+        let mut seen_auth = Vec::new();
+        let limit = check_with(
+            home.path(),
+            Some("  settings-plan-key  "),
+            &mut credentials,
+            |_, _| panic!("must not read ZCode sign-in when Settings key is present"),
+            |url, auth| {
+                assert_eq!(url, QUOTA_URL);
+                seen_auth.push(auth.to_owned());
+                quota_ok()
+            },
+        );
+        assert_eq!(limit.status, Status::Ok);
+        assert_eq!(seen_auth, vec!["settings-plan-key".to_owned()]);
+
+        // 2. Without a Settings key, the first limits refresh unlocks and decrypts ZCode sign-in once.
+        let mut keychain_reads = 0;
+        let first = check_with(
+            home.path(),
+            None,
+            &mut credentials,
+            |creds, h| {
+                creds.auth_with(h, |_| {
+                    keychain_reads += 1;
+                    Ok(key.to_vec())
+                })
+            },
+            |url, auth| {
+                assert_eq!(url, QUOTA_URL);
+                seen_auth.push(auth.to_owned());
+                quota_ok()
+            },
+        );
+        assert_eq!(first.status, Status::Ok);
+        assert_eq!(keychain_reads, 1);
+        assert_eq!(seen_auth.last().map(String::as_str), Some("Bearer zcode-session-token"));
+
+        // 3. Even if ZCode rewrites credentials.json with a new encryption key on disk, a second limits
+        // refresh reuses the decrypted session value in memory and never touches Keychain.
+        zcode::write_encrypted_fixture(home.path(), "rotated-disk-token", &[9u8; 32]);
+        let second = check_with(
+            home.path(),
+            None,
+            &mut credentials,
+            |creds, h| creds.auth_with(h, |_| panic!("second limits refresh must not touch Keychain")),
+            |url, auth| {
+                assert_eq!(url, QUOTA_URL);
+                seen_auth.push(auth.to_owned());
+                quota_ok()
+            },
+        );
+        assert_eq!(second.status, Status::Ok);
+        assert_eq!(keychain_reads, 1);
+        assert_eq!(seen_auth.last().map(String::as_str), Some("Bearer zcode-session-token"));
+
+        // 4. A Settings key still takes precedence even after ZCode sign-in is cached in memory.
+        let override_limit = check_with(
+            home.path(),
+            Some("override-settings-key"),
+            &mut credentials,
+            |creds, h| creds.auth_with(h, |_| panic!("must not touch Keychain")),
+            |url, auth| {
+                assert_eq!(url, QUOTA_URL);
+                seen_auth.push(auth.to_owned());
+                quota_ok()
+            },
+        );
+        assert_eq!(override_limit.status, Status::Ok);
+        assert_eq!(keychain_reads, 1);
+        assert_eq!(seen_auth.last().map(String::as_str), Some("override-settings-key"));
     }
 }

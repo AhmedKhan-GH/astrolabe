@@ -61,7 +61,11 @@ for size in 16 32 128 256 512; do
 done
 iconutil -c icns "$iconset" -o "$app/Contents/Resources/AppIcon.icns"
 
-codesign --force --deep --sign - "$app"
+if [[ -n "${ASTROLABE_SIGN_IDENTITY:-}" ]]; then
+  codesign --force --deep --options runtime --sign "$ASTROLABE_SIGN_IDENTITY" "$app"
+else
+  codesign --force --deep --sign - "$app"
+fi
 codesign --verify --verbose "$app"
 
 echo "Built: $app"

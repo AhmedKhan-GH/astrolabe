@@ -138,6 +138,8 @@ The modal displays a `Key Stored` or `No Key` chip and masks characters in a pas
 
 Xiaomi / MiMo stores the selected region and API key together as one Keychain JSON record. Thus a regional key always routes to its chosen gateway.
 
+When no Z.ai Coding Plan key is stored, Astrolabe reads the encrypted ZCode sign-in at most once per launch and keeps it in memory. A stored Z.ai Coding Plan key in Settings always takes precedence and skips ZCode Keychain access.
+
 ## Demo Mode
 
 Start Astrolabe with `--demo --panel agents` to open the Agents panel directly with deterministic fixture data. Demo mode can also start from `astrolabe --demo` after a click on `Agents` in the sidebar.
