@@ -6,6 +6,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
+use super::activity::{
+    ActivitySnapshot, AgentId, AgentKind, AgentMessage, AgentNode, AgentRunState, FeedItem, FeedKind, LinkState,
+    MessageKind, TokenUsage,
+};
 use super::engine::Shared;
 use super::model::{
     Balance, Limit, Loaded, MemorySample, ModelActivity, OllamaModel, OllamaState, Provider, Status, Window,
@@ -300,7 +304,272 @@ pub fn demo_data_at(now: f64) -> Shared {
         probe_left: Vec::new(),
         stored_keys,
         settings_error: None,
+        activity: demo_activity_at(now),
     }
+}
+
+/// Deterministic synthetic local agent activity snapshot anchored at `now`.
+pub fn demo_activity_at(now: f64) -> ActivitySnapshot {
+    let root1_id = AgentId::new("pid:4100:1763140200");
+    let child1a_id = AgentId::new("sub:ses-4100:a7f2");
+    let child1b_id = AgentId::new("pid:4188:1763140410");
+    let child1c_id = AgentId::new("pid:4215:1763140500");
+    let root2_id = AgentId::new("pid:4302:1763140575");
+
+    let status_file = PathBuf::from("/demo/workspaces/sextant-core/scratch/STATUS.md");
+
+    let agents = vec![
+        AgentNode {
+            id: root1_id.clone(),
+            pid: Some(4100),
+            parent_id: None,
+            kind: AgentKind::Claude,
+            label: "Claude".into(),
+            model: Some("claude-opus-4-6".into()),
+            state: AgentRunState::Running,
+            started_at: now - 420.0,
+            ended_at: None,
+            cwd: Some(PathBuf::from("/demo/workspaces/sextant-core")),
+            link: LinkState::Linked {
+                path: PathBuf::from("/demo/sessions/claude/sextant-lead.jsonl"),
+                session_id: Some("ses-4100".into()),
+            },
+            tokens: Some(TokenUsage { input_tokens: 48_200, output_tokens: 6_410, total_tokens: 54_610 }),
+            feed: vec![
+                FeedItem {
+                    at: now - 418.0,
+                    kind: FeedKind::Prompt,
+                    tool: None,
+                    is_error: false,
+                    text: "Coordinate the sextant-core parser audit, incremental reader update, and verification suite."
+                        .into(),
+                },
+                FeedItem {
+                    at: now - 310.0,
+                    kind: FeedKind::ToolCall,
+                    tool: Some("Agent".into()),
+                    is_error: false,
+                    text: "Audit parser invariants across crates".into(),
+                },
+                FeedItem {
+                    at: now - 245.0,
+                    kind: FeedKind::ToolCall,
+                    tool: Some("Read".into()),
+                    is_error: false,
+                    text: "/demo/workspaces/sextant-core/scratch/STATUS.md".into(),
+                },
+                FeedItem {
+                    at: now - 244.0,
+                    kind: FeedKind::ToolResult,
+                    tool: Some("Read".into()),
+                    is_error: false,
+                    text: "audit: complete · reader: in progress · verify: queued".into(),
+                },
+                FeedItem {
+                    at: now - 12.0,
+                    kind: FeedKind::Reply,
+                    tool: None,
+                    is_error: false,
+                    text: "Parser audit completed cleanly. Gemini is updating the incremental byte-offset reader while Codex investigates a fixture checksum failure."
+                        .into(),
+                },
+            ],
+        },
+        AgentNode {
+            id: child1a_id.clone(),
+            pid: None,
+            parent_id: Some(root1_id.clone()),
+            kind: AgentKind::Claude,
+            label: "Claude Subagent".into(),
+            model: Some("claude-sonnet-4-6".into()),
+            state: AgentRunState::Finished,
+            started_at: now - 310.0,
+            ended_at: Some(now - 140.0),
+            cwd: Some(PathBuf::from("/demo/workspaces/sextant-core")),
+            link: LinkState::Linked {
+                path: PathBuf::from("/demo/tmp/claude-501/sextant-core/tasks/a7f2.output"),
+                session_id: Some("a7f2".into()),
+            },
+            tokens: Some(TokenUsage { input_tokens: 19_400, output_tokens: 2_180, total_tokens: 21_580 }),
+            feed: vec![
+                FeedItem {
+                    at: now - 310.0,
+                    kind: FeedKind::Prompt,
+                    tool: None,
+                    is_error: false,
+                    text: "Audit parser invariants across crates".into(),
+                },
+                FeedItem {
+                    at: now - 280.0,
+                    kind: FeedKind::ToolCall,
+                    tool: Some("Grep".into()),
+                    is_error: false,
+                    text: "pattern: unwrap\\( path: crates/sextant-parser/src".into(),
+                },
+                FeedItem {
+                    at: now - 279.0,
+                    kind: FeedKind::ToolResult,
+                    tool: Some("Grep".into()),
+                    is_error: false,
+                    text: "0 production matches; 4 matches in unit tests".into(),
+                },
+                FeedItem {
+                    at: now - 142.0,
+                    kind: FeedKind::Reply,
+                    tool: None,
+                    is_error: false,
+                    text: "All 6 decoder modules maintain bounded line buffers and preserve partial lines until newline flush."
+                        .into(),
+                },
+            ],
+        },
+        AgentNode {
+            id: child1b_id.clone(),
+            pid: Some(4188),
+            parent_id: Some(root1_id.clone()),
+            kind: AgentKind::Agy,
+            label: "Gemini".into(),
+            model: Some("gemini-4-neon-xhigh".into()),
+            state: AgentRunState::Running,
+            started_at: now - 210.0,
+            ended_at: None,
+            cwd: Some(PathBuf::from("/demo/workspaces/sextant-core")),
+            link: LinkState::Linked {
+                path: PathBuf::from("/demo/workspaces/sextant-core/scratch/workers/w1.log"),
+                session_id: Some("conv-4188".into()),
+            },
+            tokens: Some(TokenUsage { input_tokens: 31_050, output_tokens: 4_890, total_tokens: 35_940 }),
+            feed: vec![
+                FeedItem {
+                    at: now - 210.0,
+                    kind: FeedKind::Prompt,
+                    tool: None,
+                    is_error: false,
+                    text: "Implement incremental byte-offset reader".into(),
+                },
+                FeedItem {
+                    at: now - 155.0,
+                    kind: FeedKind::ToolCall,
+                    tool: Some("edit_file".into()),
+                    is_error: false,
+                    text: "crates/sextant-core/src/reader.rs (+84 -12)".into(),
+                },
+                FeedItem {
+                    at: now - 154.0,
+                    kind: FeedKind::ToolResult,
+                    tool: Some("edit_file".into()),
+                    is_error: false,
+                    text: "Applied truncation reset and newline boundary cursor".into(),
+                },
+                FeedItem {
+                    at: now - 1.0,
+                    kind: FeedKind::ToolCall,
+                    tool: Some("write_file".into()),
+                    is_error: false,
+                    text: "/demo/workspaces/sextant-core/scratch/STATUS.md".into(),
+                },
+                FeedItem {
+                    at: now - 0.15,
+                    kind: FeedKind::ToolResult,
+                    tool: Some("write_file".into()),
+                    is_error: false,
+                    text: "Appended status line: Reader module verified: 14 unit tests green".into(),
+                },
+            ],
+        },
+        AgentNode {
+            id: child1c_id.clone(),
+            pid: Some(4215),
+            parent_id: Some(root1_id.clone()),
+            kind: AgentKind::Codex,
+            label: "Codex".into(),
+            model: Some("gpt-5.4".into()),
+            state: AgentRunState::Died,
+            started_at: now - 120.0,
+            ended_at: Some(now - 35.0),
+            cwd: Some(PathBuf::from("/demo/workspaces/sextant-core")),
+            link: LinkState::Linked {
+                path: PathBuf::from("/demo/sessions/codex/2026/11/14/rollout-4215.jsonl"),
+                session_id: Some("thr-4215".into()),
+            },
+            tokens: Some(TokenUsage { input_tokens: 12_800, output_tokens: 940, total_tokens: 13_740 }),
+            feed: vec![
+                FeedItem {
+                    at: now - 120.0,
+                    kind: FeedKind::Prompt,
+                    tool: None,
+                    is_error: false,
+                    text: "Run verification suite on sextant-core".into(),
+                },
+                FeedItem {
+                    at: now - 95.0,
+                    kind: FeedKind::ToolCall,
+                    tool: Some("exec".into()),
+                    is_error: false,
+                    text: "cargo test -p sextant-core -- --nocapture".into(),
+                },
+                FeedItem {
+                    at: now - 36.0,
+                    kind: FeedKind::ToolResult,
+                    tool: Some("exec".into()),
+                    is_error: true,
+                    text: "exit code 101: fixture checksum mismatch in reader_truncation_test".into(),
+                },
+            ],
+        },
+        AgentNode {
+            id: root2_id,
+            pid: Some(4302),
+            parent_id: None,
+            kind: AgentKind::Claude,
+            label: "Claude".into(),
+            model: None,
+            state: AgentRunState::Running,
+            started_at: now - 45.0,
+            ended_at: None,
+            cwd: Some(PathBuf::from("/demo/workspaces/compass-ui")),
+            link: LinkState::Unlinked,
+            tokens: None,
+            feed: Vec::new(),
+        },
+    ];
+
+    let messages = vec![
+        AgentMessage {
+            id: 1,
+            from: root1_id.clone(),
+            to: child1a_id,
+            kind: MessageKind::SpawnPrompt,
+            text: "Audit parser invariants across crates".into(),
+            at: now - 310.0,
+        },
+        AgentMessage {
+            id: 2,
+            from: root1_id.clone(),
+            to: child1b_id.clone(),
+            kind: MessageKind::SpawnPrompt,
+            text: "Implement incremental byte-offset reader".into(),
+            at: now - 210.0,
+        },
+        AgentMessage {
+            id: 3,
+            from: root1_id.clone(),
+            to: child1c_id,
+            kind: MessageKind::SpawnPrompt,
+            text: "Run verification suite on sextant-core".into(),
+            at: now - 120.0,
+        },
+        AgentMessage {
+            id: 4,
+            from: child1b_id,
+            to: root1_id,
+            kind: MessageKind::CoordinationFile { path: status_file.clone() },
+            text: "Reader module verified: 14 unit tests green".into(),
+            at: now - 0.15,
+        },
+    ];
+
+    ActivitySnapshot { agents, messages, watched_files: vec![status_file] }
 }
 
 fn cli_agent(
@@ -406,5 +675,40 @@ mod tests {
         ] {
             assert!(rows.iter().any(|r| r.state == state), "demo account_rows missing {state:?}");
         }
+    }
+
+    #[test]
+    fn demo_activity_covers_spawn_tree_states_links_and_in_flight_packet() {
+        let a = demo_activity_at(DEMO_NOW_SECS);
+        let b = demo_data().activity;
+        assert_eq!(a, b);
+        assert_eq!(a.agents.len(), 5);
+        assert_eq!(a.running_count(), 3);
+        assert_eq!(a.messages.len(), 4);
+        assert_eq!(a.watched_files, vec![PathBuf::from("/demo/workspaces/sextant-core/scratch/STATUS.md")]);
+
+        let tree: Vec<(&str, usize)> =
+            a.tree_rows().iter().map(|&(idx, depth)| (a.agents[idx].id.as_str(), depth)).collect();
+        assert_eq!(
+            tree,
+            vec![
+                ("pid:4100:1763140200", 0),
+                ("sub:ses-4100:a7f2", 1),
+                ("pid:4188:1763140410", 1),
+                ("pid:4215:1763140500", 1),
+                ("pid:4302:1763140575", 0),
+            ]
+        );
+
+        assert!(a.agents.iter().any(|n| n.state == AgentRunState::Running));
+        assert!(a.agents.iter().any(|n| n.state == AgentRunState::Finished));
+        assert!(a.agents.iter().any(|n| n.state == AgentRunState::Died));
+        assert!(a.agents.iter().any(|n| n.link.is_linked()));
+        assert!(a.agents.iter().any(|n| !n.link.is_linked()));
+        assert!(a.agents.iter().flat_map(|n| &n.feed).any(|item| item.is_error));
+
+        let coord = &a.messages[3];
+        assert!(matches!(coord.kind, MessageKind::CoordinationFile { .. }));
+        assert!((DEMO_NOW_SECS - coord.at - 0.15).abs() < 1e-6);
     }
 }

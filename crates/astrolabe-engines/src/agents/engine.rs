@@ -46,6 +46,7 @@ pub struct Shared {
     pub stored_keys: BTreeSet<Provider>,
     /// The last settings error, such as a Keychain failure.
     pub settings_error: Option<(Provider, String)>,
+    pub activity: super::activity::ActivitySnapshot,
 }
 
 impl Default for Shared {
@@ -63,6 +64,7 @@ impl Default for Shared {
             probe_left: Vec::new(),
             stored_keys: BTreeSet::new(),
             settings_error: None,
+            activity: super::activity::ActivitySnapshot::default(),
         }
     }
 }
@@ -83,6 +85,7 @@ pub enum Cmd {
     SetKey(Provider, String),
     ForgetKey(Provider),
     SignIn(Provider),
+    SetWatchedFiles(Vec<PathBuf>),
 }
 
 /// Where the engine reads and writes.
@@ -353,6 +356,10 @@ impl Engine {
             })
         };
 
+        let activity_env = super::activity::ActivityEnv::real(&config.home, &config.probe);
+        let activity_handle =
+            super::activity::ActivityTracker::start(activity_env, shared.clone(), notify.clone());
+
         spawn_command_thread(
             rx,
             shared.clone(),
@@ -360,6 +367,7 @@ impl Engine {
             pause,
             agents_waker,
             Some(ollama_waker),
+            Some(activity_handle),
             provider_wakers,
             keys,
             launcher,
@@ -390,6 +398,7 @@ fn spawn_command_thread(
     pause: Arc<Mutex<PauseState>>,
     agents_waker: Sender<Wake>,
     ollama_waker: Option<Sender<Wake>>,
+    activity_handle: Option<super::activity::ActivityHandle>,
     provider_wakers: BTreeMap<Provider, Sender<Wake>>,
     keys: BTreeMap<Provider, Arc<Mutex<keychain::CachedKey>>>,
     launcher: TerminalLauncher,
@@ -403,6 +412,9 @@ fn spawn_command_thread(
                         let _ = agents_waker.send(Wake::Normal);
                         if let Some(w) = &ollama_waker {
                             let _ = w.send(Wake::Normal);
+                        }
+                        if let Some(activity) = &activity_handle {
+                            activity.refresh_now();
                         }
                         let mut p = pause.lock().unwrap();
                         for (&provider, w) in &provider_wakers {
@@ -499,6 +511,12 @@ fn spawn_command_thread(
                             Err(_) => {
                                 pause.lock().unwrap().sign_in_active.remove(&provider);
                             }
+                        }
+                    }
+                    Cmd::SetWatchedFiles(files) => {
+                        shared.lock().unwrap().activity.watched_files = files.clone();
+                        if let Some(activity) = &activity_handle {
+                            activity.set_watched_files(files);
                         }
                     }
                 }
@@ -716,6 +734,7 @@ mod tests {
             notify,
             pause,
             agents_waker,
+            None,
             None,
             provider_wakers,
             BTreeMap::new(),

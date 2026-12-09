@@ -25,6 +25,12 @@ pub fn signin_dir() -> PathBuf {
     support_dir().join("signin")
 }
 
+/// `~/Library/Application Support/Astrolabe/agents/activity.toml`: persisted
+/// settings for Agent Activity, such as watched coordination files.
+pub fn activity_settings_file() -> PathBuf {
+    support_dir().join("activity.toml")
+}
+
 /// `~/Library/Caches/astrolabe/agents`: on-disk cache directory for agent
 /// assets and icons.
 pub fn cache_dir() -> PathBuf {
@@ -38,6 +44,17 @@ pub fn tilde(path: &Path) -> String {
         Ok(rest) if rest.as_os_str().is_empty() => "~".to_owned(),
         Ok(rest) => format!("~/{}", rest.display()),
         Err(_) => path.display().to_string(),
+    }
+}
+
+/// Expand a leading `~` or `~/` against `home`, leaving other paths unchanged.
+pub fn expand_tilde(text: &str, home: &Path) -> PathBuf {
+    if text == "~" {
+        home.to_path_buf()
+    } else if let Some(rest) = text.strip_prefix("~/") {
+        home.join(rest)
+    } else {
+        PathBuf::from(text)
     }
 }
 
@@ -98,6 +115,10 @@ mod tests {
         assert_eq!(support_dir(), h.join("Library/Application Support/Astrolabe/agents"));
         assert_eq!(probe_dir(), h.join("Library/Application Support/Astrolabe/agents/probe"));
         assert_eq!(signin_dir(), h.join("Library/Application Support/Astrolabe/agents/signin"));
+        assert_eq!(
+            activity_settings_file(),
+            h.join("Library/Application Support/Astrolabe/agents/activity.toml")
+        );
         assert_eq!(cache_dir(), h.join("Library/Caches/astrolabe/agents"));
     }
 
@@ -106,6 +127,16 @@ mod tests {
         assert_eq!(tilde(&home().join("a/b")), "~/a/b");
         assert_eq!(tilde(&home()), "~");
         assert_eq!(tilde(Path::new("/opt/x")), "/opt/x");
+    }
+
+    #[test]
+    fn expand_tildes() {
+        let h = Path::new("/Users/example");
+        assert_eq!(expand_tilde("~", h), PathBuf::from("/Users/example"));
+        assert_eq!(expand_tilde("~/a/b", h), PathBuf::from("/Users/example/a/b"));
+        assert_eq!(expand_tilde("/opt/x", h), PathBuf::from("/opt/x"));
+        assert_eq!(expand_tilde("~other/x", h), PathBuf::from("~other/x"));
+        assert_eq!(expand_tilde("relative/file.md", h), PathBuf::from("relative/file.md"));
     }
 
     #[test]

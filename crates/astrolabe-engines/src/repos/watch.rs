@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher as _};
 
 /// How long a repository must be quiet before its change is reported.
-const QUIET: Duration = Duration::from_millis(300);
+pub(crate) const QUIET: Duration = Duration::from_millis(300);
 /// The longest a change waits, however busy the repository is.
 const MAX_WAIT: Duration = Duration::from_millis(1500);
 /// How long new repository events are gathered before one is reported.

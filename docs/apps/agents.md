@@ -4,7 +4,7 @@ kind: reference
 
 # Agents
 
-Agents tracks provider quota windows, credit balances, account sign-in states, local Ollama models, and Keychain API keys inside Astrolabe.
+Agents tracks provider quota windows, credit balances, account sign-in states, local Ollama models, live agent activity, and Keychain API keys inside Astrolabe.
 
 ![Agents Panel](../assets/agents-panel.png)
 
@@ -12,12 +12,16 @@ The Agents panel displays the command bar, sidebar navigation, `Account Limits`,
 
 ## Commands
 
-The Agents panel uses the shared shell with three tiled panes. `Account Limits` (`⌘1`) sits on the top left and shows a `<read> OF 13` count. `Accounts` (`⌘2`) sits on the top right and shows a `<signed_in> SIGNED IN` count. `Ollama` (`⌘3`) spans the bottom and shows installed and loaded model counts. Sidebar items under `Sections` focus any pane, and `Stored Keys` under `Credentials` opens the `Settings` modal.
+The Agents panel uses the shared shell with a three-pane overview and an `Activity` view. `Account Limits` (`⌘1`) sits on the top left and shows a `<read> OF 13` count. `Accounts` (`⌘2`) sits on the top right and shows a `<signed_in> SIGNED IN` count. `Ollama` (`⌘3`) spans the bottom and shows installed and loaded model counts.
+
+Sidebar items under `Sections` focus any overview pane or switch to `Activity` (`⌘4`). Under `Credentials`, `Stored Keys` opens the `Settings` modal. When `Activity` is active, `Watched Files` in the command bar opens the `Watched Coordination Files` modal.
 
 | Area | Control | Action |
 |---|---|---|
 | Command Bar | `Check Now` | Wake active live sources whose last check occurred at least 30 seconds ago. |
+| Command Bar | `Watched Files` | Open the `Watched Coordination Files` modal when `Activity` is active. |
 | Sidebar Rail | `Account Limits`, `Accounts`, `Ollama Models` | Focus the target pane and show OK, signed-in, or installed counts. |
+| Sidebar Rail | `Activity` (`⌘4`) | Switch the workspace to the three-pane `Activity` view. |
 | Sidebar Rail | `Stored Keys` | Open the `Settings` modal and show the stored key count. |
 | Pane Header | `Account Limits` (`⌘1`), `Accounts` (`⌘2`), `Ollama` (`⌘3`) | Focus any tiled pane and inspect live counts. |
 | Status Bar | `CHECKING LIMITS` or `LIMITS CHECKED` | Show active poll state or elapsed time after the newest check. |
@@ -105,6 +109,18 @@ Installed models appear in a sorted table with loaded models first and alphabeti
 | `Loaded Time` | `s`, `min`, or `h min` | Cumulative observed session residency without failed polls or sleep gaps. |
 | `Last Seen` | `Now` or relative age | Green `Now` while loaded, or elapsed age after the last observed load. |
 
+## Agent Activity
+
+![Agent Activity](../assets/agent-activity.png)
+
+The `Activity` view displays `Spawn Tree`, `Message Flow`, and `Live Feed` in three proportional panes.
+
+`Activity` observes local Codex, Gemini (`agy`), Claude Code, and Claude subagent processes in memory without a daemon or database. Observation stays strictly read-only because Astrolabe never writes to or signals any local agent process or session file. `Spawn Tree` on the left arranges observed processes in parent-child order with provider icons, model names, status chips, and elapsed ages. Each process shows `Running` while active, `Finished` on exit code zero, or `Died` on a non-zero exit or signal. When session evidence is absent or ambiguous, Astrolabe marks the agent `Unlinked` and never guesses a transcript.
+
+`Message Flow` in the middle draws directed edges for spawn prompts and watched coordination files. A packet moves from sender to receiver along an edge when a spawn prompt or watched-file message occurs. `Live Feed` on the right shows link status, token totals, and chronological prompts, tool calls, results, and replies for the selected agent. Selection links all three panes together, and bronze marks only focus and active selection.
+
+Users configure watched coordination paths through `Watched Files` to open the `Watched Coordination Files` modal. Live mode saves only that path list in `~/Library/Application Support/Astrolabe/agents/activity.toml`, while `--demo` mode keeps the list in memory. Astrolabe keeps all process records, feed items, and message records strictly in memory and drops them on exit. [Agent Activity](../architecture/agent-activity.md) describes the process watcher, transcript readers, session linker, and data shapes in detail.
+
 ## Keychain Settings
 
 The API Key Settings modal manages optional credentials for five hosted providers. Astrolabe stores keys only under the `Astrolabe` service in the macOS login Keychain. When a key is absent under `Astrolabe`, Astrolabe imports a standalone agent key once into `Astrolabe` if one is present. Astrolabe leaves the earlier Keychain item unchanged. Each provider worker caches its first Keychain read in private memory. As a result, periodic polls do not cause repeated macOS access prompts.
@@ -132,3 +148,5 @@ astrolabe --demo --panel agents
 Demo mode loads all 13 providers at a fixed timestamp through `Engine::fixed`. Nine providers show `Ok` limits and `Signed In` accounts across green, amber, red, and neutral bars plus DeepSeek `USD` and `CNY` credit rows. The four non-`Ok` rows cover `SignInNeeded` (`Grok`), `NotInstalled` (`Meta / Muse`, `Tencent / CodeBuddy`), and `Unknown` (`Qwen`, with `Unavailable` limit status). Thus all four account states (`Signed In`, `Sign In Needed`, `Not Installed`, and `Unknown`) appear in `Accounts` with a `9 SIGNED IN` count.
 
 The Ollama pane holds four synthetic models with two loaded, a red `131,072` context highlight, and a 10-minute sparkline with one gap. Demo mode runs zero CLI probes, network calls, or Keychain reads. `Sign In` clicks stay in memory without a `Terminal.app` launch, and `Settings` actions update only in-memory state.
+
+In `--demo` mode, `Activity` loads deterministic synthetic processes, feeds, and an in-flight coordination packet without local process or file access. `Watched Files` edits update only in-memory paths and never touch `~/Library/Application Support/Astrolabe/agents/activity.toml`.
